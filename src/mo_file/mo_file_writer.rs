@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{BufWriter, Write},
+    io::{self, BufWriter, Write},
     path::Path,
 };
 
@@ -20,10 +20,7 @@ fn original_repr_len(message: &Message) -> usize {
     result
 }
 
-fn write_original_repr(
-    writer: &mut BufWriter<std::fs::File>,
-    message: &Message,
-) -> Result<(), std::io::Error> {
+fn write_original_repr<W: Write + ?Sized>(writer: &mut W, message: &Message) -> io::Result<()> {
     if let Some(ctxt) = message.msgctxt() {
         writer.write_all(ctxt.as_bytes())?;
         writer.write_all(&[4u8])?;
@@ -50,10 +47,7 @@ fn translated_repr_len(message: &Message) -> usize {
     }
 }
 
-fn write_translated_repr(
-    writer: &mut BufWriter<std::fs::File>,
-    message: &Message,
-) -> Result<(), std::io::Error> {
+fn write_translated_repr<W: Write + ?Sized>(writer: &mut W, message: &Message) -> io::Result<()> {
     if message.is_singular() {
         writer.write_all(message.msgstr().unwrap().as_bytes())?;
     } else {
@@ -62,11 +56,8 @@ fn write_translated_repr(
     Ok(())
 }
 
-/// Saves a catalog to a binary MO file.
-pub fn write(catalog: &Catalog, path: &Path) -> Result<(), std::io::Error> {
-    let file = File::create(path)?;
-    let mut writer = BufWriter::new(file);
-
+/// Writes a catalog to a binary MO stream.
+pub fn write_to_writer<W: Write + ?Sized>(catalog: &Catalog, writer: &mut W) -> io::Result<()> {
     let metadata = catalog.metadata.export_for_mo();
 
     // Header
@@ -88,8 +79,8 @@ pub fn write(catalog: &Catalog, path: &Path) -> Result<(), std::io::Error> {
     writer.write_all(&0u32.to_ne_bytes())?;
     writer.write_all(&(offset as u32).to_ne_bytes())?;
     offset += 1;
-    for &index in catalog.map.values() {
-        let length = original_repr_len(catalog.messages[index].as_ref().unwrap());
+    for message in catalog.messages_by_key() {
+        let length = original_repr_len(message);
         writer.write_all(&(length as u32).to_ne_bytes())?;
         writer.write_all(&(offset as u32).to_ne_bytes())?;
         offset += length + 1;
@@ -99,8 +90,8 @@ pub fn write(catalog: &Catalog, path: &Path) -> Result<(), std::io::Error> {
     writer.write_all(&(metadata.len() as u32).to_ne_bytes())?;
     writer.write_all(&(offset as u32).to_ne_bytes())?;
     offset += metadata.len() + 1;
-    for &index in catalog.map.values() {
-        let length = translated_repr_len(catalog.messages[index].as_ref().unwrap());
+    for message in catalog.messages_by_key() {
+        let length = translated_repr_len(message);
         writer.write_all(&(length as u32).to_ne_bytes())?;
         writer.write_all(&(offset as u32).to_ne_bytes())?;
         offset += length + 1;
@@ -108,19 +99,26 @@ pub fn write(catalog: &Catalog, path: &Path) -> Result<(), std::io::Error> {
 
     // O strings
     writer.write_all(&[0u8])?;
-    for &index in catalog.map.values() {
-        write_original_repr(&mut writer, catalog.messages[index].as_ref().unwrap())?;
+    for message in catalog.messages_by_key() {
+        write_original_repr(writer, message)?;
         writer.write_all(&[0u8])?;
     }
 
     // T strings
     writer.write_all(metadata.as_bytes())?;
     writer.write_all(&[0u8])?;
-    for &index in catalog.map.values() {
-        write_translated_repr(&mut writer, catalog.messages[index].as_ref().unwrap())?;
+    for message in catalog.messages_by_key() {
+        write_translated_repr(writer, message)?;
         writer.write_all(&[0u8])?;
     }
 
     writer.flush()?;
     Ok(())
+}
+
+/// Saves a catalog to a binary MO file.
+pub fn write(catalog: &Catalog, path: &Path) -> io::Result<()> {
+    let file = File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    write_to_writer(catalog, &mut writer)
 }

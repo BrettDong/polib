@@ -1,6 +1,7 @@
 use polib::catalog::{Catalog, RekeyError};
 use polib::message::{Message, MessageKey, MessagePluralityMismatchError};
 use polib::metadata::CatalogMetadata;
+use polib::mo_file;
 use polib::po_file::{self, POParseError};
 use std::path::Path;
 
@@ -419,4 +420,19 @@ fn parse_invalid_utf8_returns_error() {
     input.push(0xff);
     input.extend_from_slice(b"\"\nmsgstr \"bad\"\n");
     assert!(po_file::parse_from_reader(input.as_slice()).is_err());
+}
+
+#[test]
+fn mo_write_to_writer_and_typed_compile_error() {
+    let catalog = po_file::parse_from_reader(&*feed_test_po()).unwrap();
+    let mut output = Vec::new();
+    mo_file::write_to_writer(&catalog, &mut output).unwrap();
+    assert!(output.starts_with(&0x950412deu32.to_ne_bytes()));
+
+    let missing = Path::new("./tests/does-not-exist.po");
+    let error = mo_file::compile_from_po(missing, Path::new("./tests/out.mo")).unwrap_err();
+    assert!(matches!(
+        error,
+        mo_file::CompileError::Parse(POParseError::Io(_))
+    ));
 }
