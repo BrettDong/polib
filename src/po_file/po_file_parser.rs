@@ -185,6 +185,12 @@ impl POParserState {
         field.push_str(data)
     }
 
+    fn strip_quotes(s: &str) -> Result<&str, POParseError> {
+        s.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or_else(|| POParseError::new("Malformed quoted string"))
+    }
+
     fn save_message(&mut self) -> Result<(), POParseError> {
         let mut po_message = std::mem::take(&mut self.current_message);
         if !self.metadata_parsed {
@@ -287,12 +293,12 @@ impl POParserState {
                 if line.starts_with(*prefix) {
                     self.current_field = *field;
                     let trimmed = &line[prefix.len()..];
-                    self.fill_field(&trimmed[1..trimmed.len() - 1]);
+                    self.fill_field(Self::strip_quotes(trimmed)?);
                     self.dirty = true;
                 }
             }
         } else if line.starts_with('"') {
-            self.fill_field(&line[1..line.len() - 1]);
+            self.fill_field(Self::strip_quotes(line)?);
             self.dirty = true;
         }
 

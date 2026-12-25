@@ -103,6 +103,15 @@ fn po_round_trip() {
 }
 
 #[test]
+fn parse_malformed_input_returns_error() {
+    let inputs = ["msgid x\n", "msgstr \"\n", "\"\n", "msgid \"unterminated\n"];
+    for input in inputs {
+        let result = po_file::parse_from_reader(input.as_bytes());
+        assert!(result.is_err(), "expected an error for input: {input:?}");
+    }
+}
+
+#[test]
 fn po_round_trip_sort() {
     let catalog = po_file::parse_from_reader(&*feed_test_po()).unwrap();
     let mut writer = std::io::BufWriter::new(Vec::new());
