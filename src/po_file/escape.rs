@@ -9,6 +9,10 @@ impl UnescapeError {
             seq: seq.to_string(),
         }
     }
+
+    pub(crate) fn sequence(&self) -> &str {
+        &self.seq
+    }
 }
 
 impl std::fmt::Display for UnescapeError {

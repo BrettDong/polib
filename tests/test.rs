@@ -1,7 +1,7 @@
 use polib::catalog::{Catalog, RekeyError};
 use polib::message::{Message, MessageKey, MessagePluralityMismatchError};
 use polib::metadata::CatalogMetadata;
-use polib::po_file;
+use polib::po_file::{self, POParseError};
 use std::path::Path;
 
 fn key(msgctxt: Option<&str>, msgid: &str, msgid_plural: Option<&str>) -> MessageKey {
@@ -109,8 +109,14 @@ fn parse_malformed_input_returns_error() {
     let inputs = ["msgid x\n", "msgstr \"\n", "\"\n", "msgid \"unterminated\n"];
     for input in inputs {
         let result = po_file::parse_from_reader(input.as_bytes());
-        assert!(result.is_err(), "expected an error for input: {input:?}");
+        assert!(
+            matches!(result, Err(POParseError::MalformedQuotedString)),
+            "expected malformed quoted string error for input: {input:?}"
+        );
     }
+
+    let result = po_file::parse_from_reader(&b"msgid \"Hello\"\nmsgstr \"Hi\"\n\n"[..]);
+    assert!(matches!(result, Err(POParseError::MissingMetadata)));
 }
 
 #[test]

@@ -16,37 +16,46 @@ impl Default for CatalogPluralRules {
     }
 }
 
-/// Error type when parsing an invalid plural rules.
+/// Error type when parsing invalid plural rules.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PluralRulesError {
-    message: String,
-}
-
-impl From<&str> for PluralRulesError {
-    fn from(s: &str) -> Self {
-        Self {
-            message: s.to_string(),
-        }
-    }
-}
-
-impl From<String> for PluralRulesError {
-    fn from(s: String) -> Self {
-        Self { message: s }
-    }
-}
-
-impl From<std::num::ParseIntError> for PluralRulesError {
-    fn from(value: std::num::ParseIntError) -> Self {
-        Self {
-            message: format!("cannot parse nplurals: {}", value),
-        }
-    }
+pub enum PluralRulesError {
+    /// The `nplurals` value is not a valid integer.
+    InvalidNPlurals {
+        /// The invalid value.
+        value: String,
+    },
+    /// A rule entry is not recognized.
+    UnrecognizedEntry {
+        /// The unrecognized entry.
+        entry: String,
+    },
+    /// A rule segment could not be parsed.
+    InvalidRule {
+        /// The invalid rule.
+        rule: String,
+    },
+    /// `nplurals` is zero.
+    ZeroNPlurals,
+    /// The plural rule expression is empty.
+    EmptyPluralExpression,
+    /// `nplurals` is missing.
+    MissingNPlurals,
+    /// The plural rule expression is missing.
+    MissingPluralExpression,
 }
 
 impl std::fmt::Display for PluralRulesError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "invalid plural rules: {}", self.message)
+        write!(f, "invalid plural rules: ")?;
+        match self {
+            Self::InvalidNPlurals { value } => write!(f, "cannot parse nplurals: {value}"),
+            Self::UnrecognizedEntry { entry } => write!(f, "unrecognized entry {entry}"),
+            Self::InvalidRule { rule } => write!(f, "cannot parse {rule}"),
+            Self::ZeroNPlurals => write!(f, "nplurals equals to zero"),
+            Self::EmptyPluralExpression => write!(f, "plural rule expression is empty"),
+            Self::MissingNPlurals => write!(f, "nplurals does not exist"),
+            Self::MissingPluralExpression => write!(f, "plural rule expression does not exist"),
+        }
     }
 }
 
@@ -65,27 +74,35 @@ impl CatalogPluralRules {
             if let Some((key, value)) = rule.split_once('=') {
                 match key {
                     "nplurals" => {
-                        nplurals = Some(value.parse()?);
+                        nplurals =
+                            Some(
+                                value
+                                    .parse()
+                                    .map_err(|_| PluralRulesError::InvalidNPlurals {
+                                        value: value.to_string(),
+                                    })?,
+                            );
                     }
                     "plural" => {
                         expr = Some(value);
                     }
                     unrecognized => {
-                        return Err(PluralRulesError::from(format!(
-                            "unrecognized entry {}",
-                            unrecognized
-                        )));
+                        return Err(PluralRulesError::UnrecognizedEntry {
+                            entry: unrecognized.to_string(),
+                        });
                     }
                 }
             } else {
-                return Err(PluralRulesError::from(format!("cannot parse {}", rule)));
+                return Err(PluralRulesError::InvalidRule {
+                    rule: rule.to_string(),
+                });
             }
         }
         if let (Some(nplurals), Some(expr)) = (nplurals, expr) {
             if nplurals == 0 {
-                Err(PluralRulesError::from("nplurals equals to zero"))
+                Err(PluralRulesError::ZeroNPlurals)
             } else if expr.is_empty() {
-                Err(PluralRulesError::from("plural rule expression is empty"))
+                Err(PluralRulesError::EmptyPluralExpression)
             } else {
                 Ok(CatalogPluralRules {
                     nplurals,
@@ -93,11 +110,9 @@ impl CatalogPluralRules {
                 })
             }
         } else if nplurals.is_none() {
-            Err(PluralRulesError::from("nplurals does not exist"))
+            Err(PluralRulesError::MissingNPlurals)
         } else if expr.is_none() {
-            Err(PluralRulesError::from(
-                "plural rule expression does not exist",
-            ))
+            Err(PluralRulesError::MissingPluralExpression)
         } else {
             std::unreachable!();
         }

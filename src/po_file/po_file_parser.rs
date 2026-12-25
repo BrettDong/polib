@@ -10,7 +10,7 @@ use std::path::Path;
 use std::str::{FromStr, Utf8Error};
 
 /// PO file parse options.
-#[derive(Copy, Clone, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct POParseOptions {
     /// If true, only parse msgctxt, msgid and msgstr.
     pub message_body_only: bool,
@@ -25,59 +25,71 @@ impl POParseOptions {
     }
 }
 
-/// Error in parsing a PO file
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct POParseError {
-    message: String,
-}
-
-impl POParseError {
-    fn new(s: &str) -> Self {
-        Self {
-            message: s.to_string(),
-        }
-    }
+/// Error in parsing a PO file.
+#[derive(Debug)]
+pub enum POParseError {
+    /// An I/O error occurred while reading the input.
+    Io(std::io::Error),
+    /// The input contained invalid UTF-8.
+    Utf8(std::str::Utf8Error),
+    /// The catalog metadata could not be parsed.
+    Metadata(MetadataParseError),
+    /// A string contained an invalid escape sequence.
+    InvalidEscape(String),
+    /// A quoted string was malformed.
+    MalformedQuotedString,
+    /// The catalog metadata was missing or ill-formed.
+    MissingMetadata,
 }
 
 impl From<std::io::Error> for POParseError {
     fn from(value: std::io::Error) -> Self {
-        Self {
-            message: value.to_string(),
-        }
+        Self::Io(value)
     }
 }
 
 impl From<MetadataParseError> for POParseError {
     fn from(value: MetadataParseError) -> Self {
-        Self {
-            message: value.to_string(),
-        }
+        Self::Metadata(value)
     }
 }
 
 impl From<UnescapeError> for POParseError {
     fn from(value: UnescapeError) -> Self {
-        Self {
-            message: value.to_string(),
-        }
+        Self::InvalidEscape(value.sequence().to_string())
     }
 }
 
 impl From<Utf8Error> for POParseError {
     fn from(value: Utf8Error) -> Self {
-        Self {
-            message: value.to_string(),
-        }
+        Self::Utf8(value)
     }
 }
 
 impl std::fmt::Display for POParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "PO parse error: {}", self.message)
+        write!(f, "PO parse error: ")?;
+        match self {
+            Self::Io(error) => write!(f, "I/O error: {error}"),
+            Self::Utf8(error) => write!(f, "invalid UTF-8: {error}"),
+            Self::Metadata(error) => write!(f, "{error}"),
+            Self::InvalidEscape(sequence) => write!(f, "invalid unescape sequence {sequence}"),
+            Self::MalformedQuotedString => write!(f, "malformed quoted string"),
+            Self::MissingMetadata => write!(f, "metadata does not exist or is ill-formed"),
+        }
     }
 }
 
-impl std::error::Error for POParseError {}
+impl std::error::Error for POParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Utf8(error) => Some(error),
+            Self::Metadata(error) => Some(error),
+            Self::InvalidEscape(_) | Self::MalformedQuotedString | Self::MissingMetadata => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum POMessageField {
@@ -183,7 +195,7 @@ impl POParserState {
     fn strip_quotes(s: &str) -> Result<&str, POParseError> {
         s.strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
-            .ok_or_else(|| POParseError::new("Malformed quoted string"))
+            .ok_or(POParseError::MalformedQuotedString)
     }
 
     fn save_message(&mut self) -> Result<(), POParseError> {
@@ -199,9 +211,7 @@ impl POParserState {
                 self.catalog.metadata = CatalogMetadata::parse(&unescaped)?;
                 self.metadata_parsed = true;
             } else {
-                return Err(POParseError::new(
-                    "Metadata does not exist or is ill-formed",
-                ));
+                return Err(POParseError::MissingMetadata);
             }
         } else if po_message.is_translated() || !self.options.translated_only {
             if po_message.is_plural() {

@@ -29,27 +29,34 @@ pub struct CatalogMetadata {
     pub plural_rules: CatalogPluralRules,
 }
 
-/// Error in parsing metadata of a catalog
+/// Error in parsing metadata of a catalog.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MetadataParseError {
-    message: String,
+pub enum MetadataParseError {
+    /// The catalog plural rules are invalid.
+    PluralRules(PluralRulesError),
 }
 
 impl From<PluralRulesError> for MetadataParseError {
-    fn from(e: PluralRulesError) -> Self {
-        Self {
-            message: e.to_string(),
-        }
+    fn from(error: PluralRulesError) -> Self {
+        Self::PluralRules(error)
     }
 }
 
 impl std::fmt::Display for MetadataParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "invalid catalog metadata: {}", self.message)
+        match self {
+            Self::PluralRules(error) => write!(f, "invalid catalog metadata: {error}"),
+        }
     }
 }
 
-impl std::error::Error for MetadataParseError {}
+impl std::error::Error for MetadataParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::PluralRules(error) => Some(error),
+        }
+    }
+}
 
 impl CatalogMetadata {
     /// Create a new empty catalog metadata.
