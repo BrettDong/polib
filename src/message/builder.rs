@@ -1,91 +1,144 @@
-use crate::message::{Message, MessageFlags};
+use crate::message::{Message, MessageBody, MessageFlags, MessageKey};
 
-/// A helper type to build a `Message` conveniently via method chaining.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct CommonFields {
+    translator_comments: String,
+    extracted_comments: String,
+    source: String,
+    flags: MessageFlags,
+    msgctxt: String,
+    msgid: String,
+}
+
+/// Builder for a singular [`Message`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MessageBuilder {
-    m: Message,
+pub struct SingularMessageBuilder {
+    fields: CommonFields,
+    msgstr: String,
+}
+
+/// Builder for a plural [`Message`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluralMessageBuilder {
+    fields: CommonFields,
+    msgid_plural: String,
+    msgstr_plural: Vec<String>,
 }
 
 impl Message {
     /// Build a new singular message.
-    pub fn build_singular() -> MessageBuilder {
-        MessageBuilder {
-            m: Message {
-                is_plural: false,
-                ..Message::default()
-            },
+    pub fn build_singular() -> SingularMessageBuilder {
+        SingularMessageBuilder {
+            fields: CommonFields::default(),
+            msgstr: String::new(),
         }
     }
 
     /// Build a new plural message.
-    pub fn build_plural() -> MessageBuilder {
-        MessageBuilder {
-            m: Message {
-                is_plural: true,
-                ..Message::default()
+    pub fn build_plural() -> PluralMessageBuilder {
+        PluralMessageBuilder {
+            fields: CommonFields::default(),
+            msgid_plural: String::new(),
+            msgstr_plural: Vec::new(),
+        }
+    }
+}
+
+macro_rules! common_builder_methods {
+    ($builder:ty) => {
+        impl $builder {
+            /// Set the translator comments field.
+            pub fn with_translator_comments(mut self, comments: impl Into<String>) -> Self {
+                self.fields.translator_comments = comments.into();
+                self
+            }
+
+            /// Set the extracted comments field.
+            pub fn with_extracted_comments(mut self, comments: impl Into<String>) -> Self {
+                self.fields.extracted_comments = comments.into();
+                self
+            }
+
+            /// Set the source field.
+            pub fn with_source(mut self, source: impl Into<String>) -> Self {
+                self.fields.source = source.into();
+                self
+            }
+
+            /// Set the flags field.
+            pub fn with_flags(mut self, flags: MessageFlags) -> Self {
+                self.fields.flags = flags;
+                self
+            }
+
+            /// Set the msgctxt field.
+            pub fn with_msgctxt(mut self, msgctxt: impl Into<String>) -> Self {
+                self.fields.msgctxt = msgctxt.into();
+                self
+            }
+
+            /// Set the msgid field.
+            pub fn with_msgid(mut self, msgid: impl Into<String>) -> Self {
+                self.fields.msgid = msgid.into();
+                self
+            }
+        }
+    };
+}
+
+common_builder_methods!(SingularMessageBuilder);
+common_builder_methods!(PluralMessageBuilder);
+
+impl SingularMessageBuilder {
+    /// Set the msgstr field.
+    pub fn with_msgstr(mut self, msgstr: impl Into<String>) -> Self {
+        self.msgstr = msgstr.into();
+        self
+    }
+
+    /// Finish building the singular message.
+    pub fn build(self) -> Message {
+        Message {
+            translator_comments: self.fields.translator_comments,
+            extracted_comments: self.fields.extracted_comments,
+            source: self.fields.source,
+            flags: self.fields.flags,
+            key: MessageKey::new(Some(self.fields.msgctxt.as_str()), self.fields.msgid, None),
+            body: MessageBody::Singular {
+                msgstr: self.msgstr,
             },
         }
     }
 }
 
-impl MessageBuilder {
-    /// Set the translator comments field.
-    pub fn with_translator_comments(&mut self, comments: String) -> &mut Self {
-        self.m.translator_comments = comments;
-        self
-    }
-
-    /// Set the extracted comments field.
-    pub fn with_extracted_comments(&mut self, comments: String) -> &mut Self {
-        self.m.extracted_comments = comments;
-        self
-    }
-
-    /// Set the source field.
-    pub fn with_source(&mut self, source: String) -> &mut Self {
-        self.m.source = source;
-        self
-    }
-
-    /// Set the flags field.
-    pub fn with_flags(&mut self, flags: MessageFlags) -> &mut Self {
-        self.m.flags = flags;
-        self
-    }
-
-    /// Set the msgctxt field.
-    pub fn with_msgctxt(&mut self, msgctxt: String) -> &mut Self {
-        self.m.msgctxt = msgctxt;
-        self
-    }
-
-    /// Set the msgid field.
-    pub fn with_msgid(&mut self, msgid: String) -> &mut Self {
-        self.m.msgid = msgid;
-        self
-    }
-
+impl PluralMessageBuilder {
     /// Set the msgid_plural field.
-    pub fn with_msgid_plural(&mut self, msgid_plural: String) -> &mut Self {
-        self.m.msgid_plural = msgid_plural;
-        self
-    }
-
-    /// Set the msgstr field.
-    pub fn with_msgstr(&mut self, msgstr: String) -> &mut Self {
-        self.m.msgstr = msgstr;
+    pub fn with_msgid_plural(mut self, msgid_plural: impl Into<String>) -> Self {
+        self.msgid_plural = msgid_plural.into();
         self
     }
 
     /// Set the msgstr_plural field.
-    pub fn with_msgstr_plural(&mut self, msgstr_plural: Vec<String>) -> &mut Self {
-        self.m.msgstr_plural = msgstr_plural;
+    pub fn with_msgstr_plural(mut self, msgstr_plural: Vec<String>) -> Self {
+        self.msgstr_plural = msgstr_plural;
         self
     }
 
-    /// Finish building and get the resulting `Message` object.
-    /// This builder object should be discarded and not be re-used afterwards.
-    pub fn done(&mut self) -> Message {
-        std::mem::take(&mut self.m)
+    /// Finish building the plural message.
+    pub fn build(self) -> Message {
+        Message {
+            translator_comments: self.fields.translator_comments,
+            extracted_comments: self.fields.extracted_comments,
+            source: self.fields.source,
+            flags: self.fields.flags,
+            key: MessageKey::new(
+                Some(self.fields.msgctxt.as_str()),
+                self.fields.msgid,
+                Some(self.msgid_plural.as_str()),
+            ),
+            body: MessageBody::Plural {
+                msgstr_plural: self.msgstr_plural,
+            },
+        }
     }
 }

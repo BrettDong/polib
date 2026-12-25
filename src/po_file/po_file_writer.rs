@@ -2,10 +2,10 @@
 
 use super::escape::escape;
 use crate::catalog::Catalog;
-use crate::message::MessageView;
+use crate::message::Message;
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 fn display_width(content: &str) -> usize {
@@ -72,11 +72,11 @@ fn wrap(content: &str) -> Vec<String> {
 }
 */
 
-fn write_field<W: Write>(
-    writer: &mut BufWriter<W>,
+fn write_field<W: Write + ?Sized>(
+    writer: &mut W,
     field_name: &str,
     content: &str,
-) -> Result<(), std::io::Error> {
+) -> io::Result<()> {
     let escaped_content = escape(content);
     if content.match_indices('\n').count() <= 1
         && field_name.len() + display_width(escaped_content.as_str()) <= 78
@@ -101,11 +101,14 @@ fn write_field<W: Write>(
     Ok(())
 }
 
-fn write_internal<W: Write>(
+fn write_internal<W: Write + ?Sized, F>(
     catalog: &Catalog,
-    writer: &mut BufWriter<W>,
-    comparator: Option<Box<dyn FnMut(&&dyn MessageView, &&dyn MessageView) -> Ordering>>,
-) -> Result<(), std::io::Error> {
+    writer: &mut W,
+    comparator: Option<F>,
+) -> io::Result<()>
+where
+    F: FnMut(&Message, &Message) -> Ordering,
+{
     if !catalog.preheader.is_empty() {
         for line in &catalog.preheader {
             if line.is_empty() {
@@ -121,13 +124,10 @@ fn write_internal<W: Write>(
     write_field(writer, "msgstr", catalog.metadata.export_for_po().as_str())?;
     writer.write_all(b"\n")?;
 
-    let messages = if let Some(comparator) = comparator {
-        let mut sorting = catalog.messages().collect::<Vec<&dyn MessageView>>();
-        sorting.sort_by(comparator);
-        sorting
-    } else {
-        catalog.messages().collect::<Vec<&dyn MessageView>>()
-    };
+    let mut messages = catalog.messages().collect::<Vec<&Message>>();
+    if let Some(mut comparator) = comparator {
+        messages.sort_by(|a, b| comparator(a, b));
+    }
 
     for message in messages {
         if !message.translator_comments().is_empty() {
@@ -177,32 +177,42 @@ fn write_internal<W: Write>(
 }
 
 /// Writes a catalog in PO format.
-pub fn write<W: Write>(catalog: &Catalog, writer: &mut BufWriter<W>) -> Result<(), std::io::Error> {
-    write_internal(catalog, writer, None)
+pub fn write<W: Write + ?Sized>(catalog: &Catalog, writer: &mut W) -> io::Result<()> {
+    write_internal(catalog, writer, None::<fn(&Message, &Message) -> Ordering>)
 }
 
 /// Writes a catalog to a PO file on disk.
-pub fn write_to_file(catalog: &Catalog, path: &Path) -> Result<(), std::io::Error> {
+pub fn write_to_file(catalog: &Catalog, path: &Path) -> io::Result<()> {
     let file = File::create(path)?;
     let mut writer = BufWriter::new(file);
-    write_internal(catalog, &mut writer, None)
+    write_internal(
+        catalog,
+        &mut writer,
+        None::<fn(&Message, &Message) -> Ordering>,
+    )
 }
 
 /// Writes a catalog in PO format with a sorting algorithm.
-pub fn write_sort_by<W: Write>(
+///
+/// `comparator` receives two messages and returns their ordering.
+pub fn write_sort_by<W: Write + ?Sized, F>(
     catalog: &Catalog,
-    writer: &mut BufWriter<W>,
-    comparator: Box<dyn FnMut(&&dyn MessageView, &&dyn MessageView) -> Ordering>,
-) -> Result<(), std::io::Error> {
+    writer: &mut W,
+    comparator: F,
+) -> io::Result<()>
+where
+    F: FnMut(&Message, &Message) -> Ordering,
+{
     write_internal(catalog, writer, Some(comparator))
 }
 
 /// Writes a catalog to a PO file on disk with a sorting algorithm.
-pub fn write_to_file_sort_by(
-    catalog: &Catalog,
-    path: &Path,
-    comparator: Box<dyn FnMut(&&dyn MessageView, &&dyn MessageView) -> Ordering>,
-) -> Result<(), std::io::Error> {
+///
+/// `comparator` receives two messages and returns their ordering.
+pub fn write_to_file_sort_by<F>(catalog: &Catalog, path: &Path, comparator: F) -> io::Result<()>
+where
+    F: FnMut(&Message, &Message) -> Ordering,
+{
     let file = File::create(path)?;
     let mut writer = BufWriter::new(file);
     write_internal(catalog, &mut writer, Some(comparator))

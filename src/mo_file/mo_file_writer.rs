@@ -6,9 +6,9 @@ use std::{
     path::Path,
 };
 
-use crate::{catalog::Catalog, message::MessageView};
+use crate::{catalog::Catalog, message::Message};
 
-fn original_repr_len(message: &dyn MessageView) -> usize {
+fn original_repr_len(message: &Message) -> usize {
     let mut result = 0usize;
     if let Some(ctxt) = message.msgctxt() {
         result += ctxt.len() + 1;
@@ -22,7 +22,7 @@ fn original_repr_len(message: &dyn MessageView) -> usize {
 
 fn write_original_repr(
     writer: &mut BufWriter<std::fs::File>,
-    message: &dyn MessageView,
+    message: &Message,
 ) -> Result<(), std::io::Error> {
     if let Some(ctxt) = message.msgctxt() {
         writer.write_all(ctxt.as_bytes())?;
@@ -36,8 +36,8 @@ fn write_original_repr(
     Ok(())
 }
 
-fn translated_repr_len(message: &dyn MessageView) -> usize {
-    if let true = message.is_singular() {
+fn translated_repr_len(message: &Message) -> usize {
+    if message.is_singular() {
         message.msgstr().unwrap().len()
     } else {
         message
@@ -52,7 +52,7 @@ fn translated_repr_len(message: &dyn MessageView) -> usize {
 
 fn write_translated_repr(
     writer: &mut BufWriter<std::fs::File>,
-    message: &dyn MessageView,
+    message: &Message,
 ) -> Result<(), std::io::Error> {
     if message.is_singular() {
         writer.write_all(message.msgstr().unwrap().as_bytes())?;

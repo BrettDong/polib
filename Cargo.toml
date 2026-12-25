@@ -11,4 +11,3 @@ readme = "README.md"
 documentation = "https://docs.rs/polib"
 
 [dependencies]
-concat-string = "1.0.1"

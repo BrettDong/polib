@@ -17,7 +17,7 @@ impl Default for MessageFlags {
 }
 
 impl FromStr for MessageFlags {
-    type Err = ();
+    type Err = std::convert::Infallible;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let flags = s.replace('\n', "");
@@ -60,8 +60,7 @@ impl MessageFlags {
 
     /// Is a flag present?
     pub fn contains(&self, flag: &str) -> bool {
-        let flag = flag.to_string();
-        self.entries.contains(&flag)
+        self.entries.iter().any(|entry| entry == flag)
     }
 
     /// Is fuzzy flag present?

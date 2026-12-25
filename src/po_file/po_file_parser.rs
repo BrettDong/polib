@@ -218,7 +218,7 @@ impl POParserState {
                         .with_msgid(unescape(&po_message.msgid)?)
                         .with_msgid_plural(unescape(&po_message.msgid_plural)?)
                         .with_msgstr_plural(po_message.msgstr_plural)
-                        .done(),
+                        .build(),
                 );
             } else {
                 self.catalog.append_or_update(
@@ -230,7 +230,7 @@ impl POParserState {
                         .with_msgctxt(unescape(&po_message.msgctxt)?)
                         .with_msgid(unescape(&po_message.msgid)?)
                         .with_msgstr(unescape(&po_message.msgstr)?)
-                        .done(),
+                        .build(),
                 );
             }
         }
