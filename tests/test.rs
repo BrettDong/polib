@@ -115,10 +115,40 @@ fn parse_malformed_input_returns_error() {
 fn po_round_trip_sort() {
     let catalog = po_file::parse_from_reader(&*feed_test_po()).unwrap();
     let mut writer = std::io::BufWriter::new(Vec::new());
-    po_file::write_sort_by(&catalog, &mut writer, Box::new(|a, b| {
-        a.source().cmp(b.source())
-    })).unwrap();
+    po_file::write_sort_by(
+        &catalog,
+        &mut writer,
+        Box::new(|a, b| a.source().cmp(b.source())),
+    )
+    .unwrap();
     let po_bytes = writer.into_inner().unwrap();
     let catalog_2 = po_file::parse_from_reader(&*po_bytes).unwrap();
     validate_catalog_sort(&catalog_2);
+}
+
+#[test]
+fn parse_lf_crlf_and_mixed_line_endings() {
+    let lf = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"Hello\"\nmsgstr \"World\"\n";
+    let crlf = "msgid \"\"\r\nmsgstr \"\"\r\n\"Content-Type: text/plain; charset=UTF-8\\n\"\r\n\r\nmsgid \"Hello\"\r\nmsgstr \"World\"\r\n";
+    let mixed = "msgid \"\"\r\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\r\n\nmsgid \"Hello\"\r\nmsgstr \"World\"\n";
+    for (name, input) in [("lf", lf), ("crlf", crlf), ("mixed", mixed)] {
+        let catalog = po_file::parse_from_reader(input.as_bytes())
+            .unwrap_or_else(|error| panic!("{name} parse failed: {error}"));
+        assert_eq!(catalog.count(), 1, "{name} count");
+        let messages: Vec<_> = catalog.messages().collect();
+        assert_eq!(messages[0].msgid(), "Hello", "{name} msgid");
+        assert_eq!(messages[0].msgstr().unwrap(), "World", "{name} msgstr");
+    }
+}
+
+#[test]
+fn parse_line_longer_than_64_kib() {
+    let long_msgid = "a".repeat(70_000);
+    let input = format!(
+        "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"{long_msgid}\"\nmsgstr \"ok\"\n"
+    );
+    let catalog = po_file::parse_from_reader(input.as_bytes()).unwrap();
+    assert_eq!(catalog.count(), 1);
+    let messages: Vec<_> = catalog.messages().collect();
+    assert_eq!(messages[0].msgid(), long_msgid);
 }

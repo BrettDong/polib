@@ -1,13 +1,11 @@
 //! Parse PO files.
 
-extern crate linereader;
-
 use super::escape::unescape;
 use crate::catalog::Catalog;
 use crate::message::*;
 use crate::metadata::{CatalogMetadata, MetadataParseError};
 use crate::po_file::escape::UnescapeError;
-use linereader::LineReader;
+use bstr::ByteSlice;
 use std::io::Read;
 use std::path::Path;
 use std::str::{FromStr, Utf8Error};
@@ -311,21 +309,16 @@ pub fn parse_from_reader_with_option<R: Read>(
     read: R,
     options: &POParseOptions,
 ) -> Result<Catalog, POParseError> {
+    let mut read = read;
+    let mut input = Vec::new();
+    read.read_to_end(&mut input)?;
     let mut parser = POParserState::new(options);
-    let mut reader = LineReader::new(read);
-    while let Some(line) = reader.next_line() {
-        let line = line?;
-        let mut line = if options.unsafe_utf8_decode {
+    for line in input.as_slice().lines() {
+        let line = if options.unsafe_utf8_decode {
             unsafe { std::str::from_utf8_unchecked(line) }
         } else {
             std::str::from_utf8(line)?
         };
-        if line.ends_with('\n') {
-            line = &line[0..line.len() - 1];
-        }
-        if line.ends_with('\r') {
-            line = &line[0..line.len() - 1];
-        }
         parser.consume_line(line)?;
     }
     parser.consume_line("")?;
