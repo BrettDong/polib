@@ -1,4 +1,3 @@
-use polib::message::{CatalogMessageMutView, MessageView};
 use polib::po_file;
 use std::env;
 use std::error::Error;
@@ -14,12 +13,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let mut catalog = po_file::parse(Path::new(&input_file))?;
     let mut filtered: usize = 0;
-    for mut message in catalog.messages_mut() {
-        if !message.is_translated() || message.is_fuzzy() {
-            message.delete();
+    catalog.retain(|message| {
+        let keep = message.is_translated() && !message.is_fuzzy();
+        if !keep {
             filtered += 1;
         }
-    }
+        keep
+    });
     po_file::write_to_file(&catalog, Path::new(&output_file))?;
     println!("{} untranslated or fuzzy translations removed.", filtered);
     Ok(())

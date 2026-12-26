@@ -1,18 +1,59 @@
-//! Defines `Message` struct and its view traits.
+//! Messages, message keys, content, builders, and flags.
+//!
+//! Build singular and plural messages with [`Message::build_singular`] and
+//! [`Message::build_plural`]:
+//!
+//! ```
+//! use polib::message::Message;
+//!
+//! let singular = Message::build_singular()
+//!     .with_msgid("Hello")
+//!     .with_msgstr("Hallo")
+//!     .build();
+//!
+//! let plural = Message::build_plural()
+//!     .with_msgid("Book")
+//!     .with_msgid_plural("Books")
+//!     .with_msgstr_plural(vec!["Buch".into(), "Bücher".into()])
+//!     .build();
+//!
+//! assert_eq!(singular.msgstr(), Some("Hallo"));
+//! assert_eq!(plural.msgstr_plural().unwrap().len(), 2);
+//! ```
 
+mod accessors;
 mod builder;
+mod error;
 mod flags;
 mod key;
-mod view;
 
-pub use builder::MessageBuilder;
+pub use builder::{PluralMessageBuilder, SingularMessageBuilder};
+pub use error::MessagePluralityMismatchError;
 pub use flags::MessageFlags;
-pub(crate) use key::MessageKey;
-pub use view::{CatalogMessageMutView, MessageMutView, MessageView, SingularPluralMismatchError};
+pub use key::MessageKey;
 
-/// Represents a single message entry.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Message {
+/// Translation body of a [`Message`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MessageBody {
+    /// Singular message translation.
+    Singular {
+        /// The translated string.
+        msgstr: String,
+    },
+    /// Plural message translation.
+    Plural {
+        /// Translations for each plural form.
+        msgstr_plural: Vec<String>,
+    },
+}
+
+/// Key-independent payload of a message, shared with catalog mutable views.
+///
+/// This type is crate-private: callers mutate individual fields through [`Message`] and
+/// [`MessageMut`](crate::catalog::MessageMut) accessors, so the [`MessageBody`] variant cannot be
+/// replaced independently of the message key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MessageContent {
     /// Translator comments of the message.
     pub(crate) translator_comments: String,
     /// Developer comments of the message.
@@ -21,16 +62,20 @@ pub struct Message {
     pub(crate) source: String,
     /// Flags of the message.
     pub(crate) flags: MessageFlags,
-    /// `msgctxt` of the message.
-    pub(crate) msgctxt: String,
-    /// `msgid` of the message.
-    pub(crate) msgid: String,
-    /// `msgid_plural` of the plural message.
-    pub(crate) msgid_plural: String,
-    /// `msgstr` of the singular message.
-    pub(crate) msgstr: String,
-    /// vector of all plural forms of translation.
-    pub(crate) msgstr_plural: Vec<String>,
-    /// Whether the message is plural
-    pub(crate) is_plural: bool,
+    /// Singular or plural translation body.
+    pub(crate) body: MessageBody,
+}
+
+/// Represents a single message entry.
+///
+/// Key fields (`msgctxt`, `msgid` and `msgid_plural`) are represented by [`MessageKey`] and are
+/// set through the message builders before inserting a message into a
+/// [`Catalog`](crate::catalog::Catalog). After insertion, use
+/// [`Catalog::rekey_message`](crate::catalog::Catalog::rekey_message) to change them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Message {
+    /// Key fields identifying the message.
+    pub(crate) key: MessageKey,
+    /// Message content that does not affect the catalog key.
+    pub(crate) content: MessageContent,
 }

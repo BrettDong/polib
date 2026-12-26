@@ -1,241 +1,258 @@
-//! Iterators over a Catalog.
+//! Iterators over catalog messages.
 
 use crate::catalog::Catalog;
-use crate::message::{
-    CatalogMessageMutView, Message, MessageFlags, MessageKey, MessageMutView, MessageView,
-    SingularPluralMismatchError,
-};
+use crate::message::{Message, MessageBody, MessageContent, MessageFlags, MessageKey};
 use std::fmt::{self, Debug, Formatter};
+use std::iter::FusedIterator;
 
-pub struct CatalogMessageRef<C> {
-    catalog: C,
-    index: usize,
+/// An immutable iterator over live messages in insertion order.
+#[derive(Clone)]
+pub struct Iter<'a> {
+    inner: std::slice::Iter<'a, Option<Message>>,
+    remaining: usize,
 }
-
-impl<C> CatalogMessageRef<C> {
-    fn begin(catalog: C) -> Self {
-        Self { catalog, index: 0 }
-    }
-
-    fn at(catalog: C, index: usize) -> Self {
-        Self { catalog, index }
-    }
-}
-
-/// An immutable iterator over messages in a catalog.
-pub struct Iter<'a>(CatalogMessageRef<&'a Catalog>);
 
 impl<'a> Iter<'a> {
     pub(crate) fn begin(catalog: &'a Catalog) -> Self {
-        Self(CatalogMessageRef::begin(catalog))
+        Self {
+            inner: catalog.messages.iter(),
+            remaining: catalog.live_count,
+        }
     }
 }
 
 impl<'a> Iterator for Iter<'a> {
-    type Item = &'a dyn MessageView;
+    type Item = &'a Message;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while self.0.index < self.0.catalog.messages.len() {
-            if let Some(m) = self.0.catalog.messages[self.0.index].as_ref() {
-                self.0.index += 1;
-                return Some(m);
-            } else {
-                self.0.index += 1
+        for slot in self.inner.by_ref() {
+            if let Some(message) = slot.as_ref() {
+                self.remaining -= 1;
+                return Some(message);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl DoubleEndedIterator for Iter<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        while let Some(slot) = self.inner.next_back() {
+            if let Some(message) = slot.as_ref() {
+                self.remaining -= 1;
+                return Some(message);
             }
         }
         None
     }
 }
 
-/// A mutable iterator over messages in a catalog that allows mutating a message in-place.
-pub struct IterMut<'a>(CatalogMessageRef<&'a mut Catalog>);
+impl ExactSizeIterator for Iter<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.remaining
+    }
+}
+
+impl FusedIterator for Iter<'_> {}
+
+/// A mutable view of a message in a catalog.
+///
+/// The key is read-only while content fields can be modified through the accessor methods.
+/// Use [`Catalog::rekey_message`] to change the key.
+pub struct MessageMut<'a> {
+    key: &'a MessageKey,
+    content: &'a mut MessageContent,
+}
+
+impl<'a> MessageMut<'a> {
+    pub(crate) fn new(key: &'a MessageKey, content: &'a mut MessageContent) -> Self {
+        Self { key, content }
+    }
+
+    /// Get the immutable key of the message.
+    pub fn key(&self) -> &MessageKey {
+        self.key
+    }
+
+    /// Get the context field of the message.
+    pub fn msgctxt(&self) -> Option<&str> {
+        self.key.msgctxt()
+    }
+
+    /// Get the msgid field of the message.
+    pub fn msgid(&self) -> &str {
+        self.key.msgid()
+    }
+
+    /// Get the msgid_plural field of the message, if this is a plural message.
+    pub fn msgid_plural(&self) -> Option<&str> {
+        self.key.msgid_plural()
+    }
+
+    /// Get the translation body of the message.
+    pub fn body(&self) -> &MessageBody {
+        self.content.body()
+    }
+
+    /// Is this message singular?
+    #[inline]
+    pub fn is_singular(&self) -> bool {
+        self.content.is_singular()
+    }
+
+    /// Is this message plural?
+    #[inline]
+    pub fn is_plural(&self) -> bool {
+        self.content.is_plural()
+    }
+
+    /// Is this message translated?
+    ///
+    /// A plural message is translated only when it has at least one form and every form is
+    /// non-empty.
+    pub fn is_translated(&self) -> bool {
+        self.content.is_translated()
+    }
+
+    /// Is this message fuzzy?
+    pub fn is_fuzzy(&self) -> bool {
+        self.content.is_fuzzy()
+    }
+
+    /// Get translator comments field of the message.
+    pub fn translator_comments(&self) -> &str {
+        self.content.translator_comments()
+    }
+
+    /// Get a mutable reference to the translator comments field of the message.
+    pub fn translator_comments_mut(&mut self) -> &mut String {
+        self.content.translator_comments_mut()
+    }
+
+    /// Get extracted comments field of the message.
+    pub fn extracted_comments(&self) -> &str {
+        self.content.extracted_comments()
+    }
+
+    /// Get a mutable reference to the extracted comments field of the message.
+    pub fn extracted_comments_mut(&mut self) -> &mut String {
+        self.content.extracted_comments_mut()
+    }
+
+    /// Get source code location field of the message.
+    pub fn source(&self) -> &str {
+        self.content.source()
+    }
+
+    /// Get a mutable reference to the source code location field of the message.
+    pub fn source_mut(&mut self) -> &mut String {
+        self.content.source_mut()
+    }
+
+    /// Get flags field of the message.
+    pub fn flags(&self) -> &MessageFlags {
+        self.content.flags()
+    }
+
+    /// Get a mutable reference to the flags field of the message.
+    pub fn flags_mut(&mut self) -> &mut MessageFlags {
+        self.content.flags_mut()
+    }
+
+    /// Get msgstr field of the message, if this is a singular message.
+    pub fn msgstr(&self) -> Option<&str> {
+        self.content.msgstr()
+    }
+
+    /// Get a mutable reference to the msgstr field, if this is a singular message.
+    pub fn msgstr_mut(&mut self) -> Option<&mut String> {
+        self.content.msgstr_mut()
+    }
+
+    /// Get msgstr_plural field of the message, if this is a plural message.
+    pub fn msgstr_plural(&self) -> Option<&[String]> {
+        self.content.msgstr_plural()
+    }
+
+    /// Get a mutable reference to the msgstr_plural field, if this is a plural message.
+    pub fn msgstr_plural_mut(&mut self) -> Option<&mut Vec<String>> {
+        self.content.msgstr_plural_mut()
+    }
+}
+
+impl Debug for MessageMut<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageMut")
+            .field("key", &self.key)
+            .field("content", &self.content)
+            .finish()
+    }
+}
+
+/// A mutable iterator over live messages in insertion order.
+pub struct IterMut<'a> {
+    inner: std::slice::IterMut<'a, Option<Message>>,
+    remaining: usize,
+}
 
 impl<'a> IterMut<'a> {
     pub(crate) fn begin(catalog: &'a mut Catalog) -> Self {
-        Self(CatalogMessageRef::begin(catalog))
+        let remaining = catalog.live_count;
+        Self {
+            inner: catalog.messages.iter_mut(),
+            remaining,
+        }
     }
 }
 
 impl<'a> Iterator for IterMut<'a> {
-    type Item = MessageMutProxy<'a>;
+    type Item = MessageMut<'a>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while self.0.index < self.0.catalog.messages.len() {
-            if self.0.catalog.messages[self.0.index].is_some() {
-                let current_index = self.0.index;
-                self.0.index += 1;
-                return Some(MessageMutProxy::at(
-                    unsafe { &mut *(self.0.catalog as *mut Catalog) },
-                    current_index,
-                ));
-            } else {
-                self.0.index += 1;
+        for slot in self.inner.by_ref() {
+            if let Some(message) = slot.as_mut() {
+                self.remaining -= 1;
+                let (key, content) = message.split_mut();
+                return Some(MessageMut::new(key, content));
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl DoubleEndedIterator for IterMut<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        while let Some(slot) = self.inner.next_back() {
+            if let Some(message) = slot.as_mut() {
+                self.remaining -= 1;
+                let (key, content) = message.split_mut();
+                return Some(MessageMut::new(key, content));
             }
         }
         None
     }
 }
 
-/// Proxy object for mutating a message that belongs to a catalog.
-/// Mutating a message in a catalog has to go through this proxy object, otherwise modifying data
-/// directly on the `Message` object may cause internal data inconsistencies in the catalog.
-pub struct MessageMutProxy<'a>(CatalogMessageRef<&'a mut Catalog>);
-
-impl<'a> MessageMutProxy<'a> {
-    pub(crate) fn at(catalog: &'a mut Catalog, index: usize) -> Self {
-        Self(CatalogMessageRef::at(catalog, index))
-    }
-
-    fn message(&self) -> &Message {
-        self.0.catalog.messages[self.0.index].as_ref().unwrap()
-    }
-
-    fn message_mut(&mut self) -> &mut Message {
-        self.0.catalog.messages[self.0.index].as_mut().unwrap()
+impl ExactSizeIterator for IterMut<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.remaining
     }
 }
 
-impl<'a> Debug for MessageMutProxy<'a> {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        self.message().fmt(f)
-    }
-}
-
-impl<'a> MessageView for MessageMutProxy<'a> {
-    fn is_singular(&self) -> bool {
-        self.message().is_singular()
-    }
-
-    fn is_plural(&self) -> bool {
-        self.message().is_plural()
-    }
-
-    fn is_translated(&self) -> bool {
-        self.message().is_translated()
-    }
-
-    fn is_fuzzy(&self) -> bool {
-        self.message().is_fuzzy()
-    }
-
-    fn translator_comments(&self) -> &str {
-        self.message().translator_comments()
-    }
-
-    fn extracted_comments(&self) -> &str {
-        self.message().extracted_comments()
-    }
-
-    fn source(&self) -> &str {
-        self.message().source()
-    }
-
-    fn flags(&self) -> &MessageFlags {
-        self.message().flags()
-    }
-
-    fn msgctxt(&self) -> Option<&str> {
-        self.message().msgctxt()
-    }
-
-    fn msgid(&self) -> &str {
-        self.message().msgid()
-    }
-
-    fn msgid_plural(&self) -> Result<&str, SingularPluralMismatchError> {
-        self.message().msgid_plural()
-    }
-
-    fn msgstr(&self) -> Result<&str, SingularPluralMismatchError> {
-        self.message().msgstr()
-    }
-
-    fn msgstr_plural(&self) -> Result<&Vec<String>, SingularPluralMismatchError> {
-        self.message().msgstr_plural()
-    }
-}
-
-impl<'a> MessageMutView for MessageMutProxy<'a> {
-    fn translator_comments_mut(&mut self) -> &mut String {
-        &mut self.message_mut().translator_comments
-    }
-
-    fn extracted_comments_mut(&mut self) -> &mut String {
-        &mut self.message_mut().extracted_comments
-    }
-
-    fn source_mut(&mut self) -> &mut String {
-        &mut self.message_mut().source
-    }
-
-    fn flags_mut(&mut self) -> &mut MessageFlags {
-        &mut self.message_mut().flags
-    }
-
-    fn set_msgctxt(&mut self, msgctxt: String) {
-        let original_key = MessageKey::from(self.message());
-        self.0.catalog.map.remove(&original_key);
-        self.message_mut().msgctxt = msgctxt;
-        let new_key = MessageKey::from(self.message());
-        self.0.catalog.map.insert(new_key, self.0.index);
-    }
-
-    fn set_msgid(&mut self, msgid: String) {
-        let original_key = MessageKey::from(self.message());
-        self.0.catalog.map.remove(&original_key);
-        self.message_mut().msgctxt = msgid;
-        let new_key = MessageKey::from(self.message());
-        self.0.catalog.map.insert(new_key, self.0.index);
-    }
-
-    fn set_msgid_plural(
-        &mut self,
-        msgid_plural: String,
-    ) -> Result<(), SingularPluralMismatchError> {
-        if self.message_mut().is_plural() {
-            self.message_mut().msgid_plural = msgid_plural;
-            Ok(())
-        } else {
-            Err(SingularPluralMismatchError)
-        }
-    }
-
-    fn set_msgstr(&mut self, msgstr: String) -> Result<(), SingularPluralMismatchError> {
-        if self.message_mut().is_plural() {
-            Err(SingularPluralMismatchError)
-        } else {
-            self.message_mut().msgstr = msgstr;
-            Ok(())
-        }
-    }
-
-    fn msgstr_mut(&mut self) -> Result<&mut String, SingularPluralMismatchError> {
-        if self.message_mut().is_plural() {
-            Err(SingularPluralMismatchError)
-        } else {
-            Ok(&mut self.message_mut().msgstr)
-        }
-    }
-
-    fn msgstr_plural_mut(&mut self) -> Result<&mut Vec<String>, SingularPluralMismatchError> {
-        if self.message_mut().is_plural() {
-            Ok(&mut self.message_mut().msgstr_plural)
-        } else {
-            Err(SingularPluralMismatchError)
-        }
-    }
-}
-
-impl<'a> CatalogMessageMutView for MessageMutProxy<'a> {
-    fn delete(&mut self) {
-        let key = MessageKey::from(self.message());
-        self.0.catalog.map.remove(&key);
-        self.0.catalog.messages[self.0.index] = None;
-    }
-
-    fn detach(&mut self) -> Message {
-        let key = MessageKey::from(self.message());
-        self.0.catalog.map.remove(&key);
-        self.0.catalog.messages[self.0.index].take().unwrap()
-    }
-}
+impl FusedIterator for IterMut<'_> {}

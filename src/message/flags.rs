@@ -3,10 +3,12 @@
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 
-/// Represents the set of flags in a message
+/// A set of message flags such as `fuzzy` or `c-format`.
+///
+/// Flags are displayed comma-separated as in `#, fuzzy, c-format`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MessageFlags {
-    /// Vector of individual flags
+    /// Individual flags in insertion order.
     pub entries: Vec<String>,
 }
 
@@ -17,7 +19,7 @@ impl Default for MessageFlags {
 }
 
 impl FromStr for MessageFlags {
-    type Err = ();
+    type Err = std::convert::Infallible;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let flags = s.replace('\n', "");
@@ -60,8 +62,7 @@ impl MessageFlags {
 
     /// Is a flag present?
     pub fn contains(&self, flag: &str) -> bool {
-        let flag = flag.to_string();
-        self.entries.contains(&flag)
+        self.entries.iter().any(|entry| entry == flag)
     }
 
     /// Is fuzzy flag present?

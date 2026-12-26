@@ -1,16 +1,98 @@
-//! Defines `Catalog` struct and its iterators.
+//! Translation catalogs and iterators over their messages.
+//!
+//! ```
+//! use polib::catalog::Catalog;
+//! use polib::message::{Message, MessageKey};
+//! use polib::metadata::CatalogMetadata;
+//!
+//! let mut catalog = Catalog::new(CatalogMetadata::default());
+//! catalog.append_or_update(
+//!     Message::build_singular()
+//!         .with_msgid("Hello")
+//!         .with_msgstr("Hallo")
+//!         .build(),
+//! );
+//!
+//! // Mutate message content in place.
+//! let hello = MessageKey::singular("Hello");
+//! if let Some(mut message) = catalog.find_message_mut(&hello) {
+//!     *message.msgstr_mut().unwrap() = "Hi".to_string();
+//! }
+//!
+//! // Detach a message, rekey it, and insert it again.
+//! let detached = catalog.detach_message(&hello).unwrap();
+//! let rekeyed = detached
+//!     .rekey(MessageKey::singular_with_context("Context", "Good"))
+//!     .unwrap();
+//! catalog.append_or_update(rekeyed);
+//!
+//! // Filter messages and rekey one in place.
+//! catalog.retain(|message| message.is_translated() && !message.is_fuzzy());
+//! catalog
+//!     .rekey_message(
+//!         &MessageKey::singular_with_context("Context", "Good"),
+//!         MessageKey::singular_with_context("New Context", "Great"),
+//!     )
+//!     .unwrap();
+//! assert!(catalog
+//!     .find_message(&MessageKey::singular_with_context("New Context", "Great"))
+//!     .is_some());
+//! ```
 
 mod iterator;
 
-use crate::{
-    message::CatalogMessageMutView, message::Message, message::MessageKey, message::MessageView,
-    metadata::CatalogMetadata,
-};
-pub use iterator::{Iter, IterMut, MessageMutProxy};
+use crate::message::{Message, MessageKey, MessagePluralityMismatchError};
+use crate::metadata::CatalogMetadata;
+pub use iterator::{Iter, IterMut, MessageMut};
 use std::collections::btree_map::BTreeMap;
+use std::error::Error;
+use std::fmt::{Debug, Display, Formatter};
 
-/// `Catalog` struct represents a collection of _Messages_ stored in a `.po` or `.mo` file.
+const COMPACTION_MIN_DEAD: usize = 64;
+const COMPACTION_RATIO: usize = 4;
+
+/// Error returned when rekeying a message fails.
+#[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RekeyError {
+    /// No message with the original key exists in the catalog.
+    MessageNotFound,
+    /// A message with the new key already exists in the catalog.
+    DuplicateKey,
+    /// The new key's plurality (singular/plural) does not match the message body.
+    PluralityMismatch(MessagePluralityMismatchError),
+}
+
+impl Display for RekeyError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RekeyError::MessageNotFound => write!(f, "message not found"),
+            RekeyError::DuplicateKey => write!(f, "a message with the new key already exists"),
+            RekeyError::PluralityMismatch(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl Error for RekeyError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            RekeyError::PluralityMismatch(error) => Some(error),
+            RekeyError::MessageNotFound | RekeyError::DuplicateKey => None,
+        }
+    }
+}
+
+impl From<MessagePluralityMismatchError> for RekeyError {
+    fn from(error: MessagePluralityMismatchError) -> Self {
+        Self::PluralityMismatch(error)
+    }
+}
+
+/// A collection of [`Message`] entries.
+///
+/// Catalogs can be read from or written to `.po` files and written to `.mo` files. Equality
+/// compares logical contents in message insertion order, ignoring internal tombstones left by
+/// lazy deletion. Cloning produces a compact catalog without tombstones.
 pub struct Catalog {
     /// Pre-header section often containing translation contributors
     pub preheader: Vec<String>,
@@ -18,7 +100,50 @@ pub struct Catalog {
     pub metadata: CatalogMetadata,
     pub(crate) messages: Vec<Option<Message>>,
     pub(crate) map: BTreeMap<MessageKey, usize>,
+    pub(crate) live_count: usize,
 }
+
+impl Clone for Catalog {
+    fn clone(&self) -> Self {
+        let mut messages = Vec::with_capacity(self.live_count);
+        let mut map = BTreeMap::new();
+        for message in self.messages() {
+            let message = message.clone();
+            let index = messages.len();
+            map.insert(MessageKey::from(&message), index);
+            messages.push(Some(message));
+        }
+        let live_count = messages.len();
+        Self {
+            preheader: self.preheader.clone(),
+            metadata: self.metadata.clone(),
+            messages,
+            map,
+            live_count,
+        }
+    }
+}
+
+impl Debug for Catalog {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let messages: Vec<&Message> = self.messages().collect();
+        f.debug_struct("Catalog")
+            .field("preheader", &self.preheader)
+            .field("metadata", &self.metadata)
+            .field("messages", &messages)
+            .finish()
+    }
+}
+
+impl PartialEq for Catalog {
+    fn eq(&self, other: &Self) -> bool {
+        self.preheader == other.preheader
+            && self.metadata == other.metadata
+            && self.messages().eq(other.messages())
+    }
+}
+
+impl Eq for Catalog {}
 
 impl Catalog {
     pub(crate) fn empty() -> Self {
@@ -27,10 +152,11 @@ impl Catalog {
             metadata: CatalogMetadata::default(),
             messages: vec![],
             map: BTreeMap::new(),
+            live_count: 0,
         }
     }
 
-    /// Create a new catalog with a given metadata.
+    /// Create an empty catalog with the given metadata.
     pub fn new(metadata: CatalogMetadata) -> Self {
         Self {
             metadata,
@@ -38,90 +164,204 @@ impl Catalog {
         }
     }
 
-    /// Count number of messages in the catalog.
+    /// Return the number of messages in the catalog.
     pub fn count(&self) -> usize {
-        self.messages().count()
+        self.live_count
     }
 
-    /// Is the catalog empty?
+    /// Return `true` if the catalog contains no messages.
     pub fn is_empty(&self) -> bool {
-        self.count() == 0
+        self.live_count == 0
     }
 
-    /// Get an iterator over immutable messages in the catalog.
+    /// Iterate over immutable messages in insertion order.
     pub fn messages(&self) -> Iter<'_> {
         Iter::begin(self)
     }
 
-    /// Get an iterator over messages in the catalog that allows mutating a message in-place.
+    /// Iterate over messages in insertion order, allowing in-place mutation of message content.
+    ///
+    /// Each item is a [`MessageMut`] view exposing the key read-only and the content mutably.
+    /// Structural changes such as deleting messages or changing message keys must be performed
+    /// through methods on `Catalog`, so the catalog's internal index stays consistent.
     pub fn messages_mut(&mut self) -> IterMut<'_> {
         IterMut::begin(self)
     }
 
-    /// Find a message in the catalog by msgctxt, msgid and msgid_plural fields. All three fields
-    /// have to fully match. Returns None if the message is not found.
-    pub fn find_message(
-        &self,
-        msgctxt: Option<&str>,
-        msgid: &str,
-        msgid_plural: Option<&str>,
-    ) -> Option<&dyn MessageView> {
-        let key = MessageKey::gen(msgctxt, msgid, msgid_plural);
-        if let Some(&index) = self.map.get(&key) {
-            Some(self.messages[index].as_ref().unwrap())
-        } else {
-            None
+    /// Find a message by its key, or `None` if it is not in the catalog.
+    pub fn find_message(&self, key: &MessageKey) -> Option<&Message> {
+        let &index = self.map.get(key)?;
+        self.messages.get(index)?.as_ref()
+    }
+
+    /// Find a message by its key and get a mutable view, or `None` if it is not in the catalog.
+    ///
+    /// The returned [`MessageMut`] exposes the key read-only and allows mutating message content.
+    /// Use [`Catalog::rekey_message`] to change the message key fields.
+    pub fn find_message_mut(&mut self, key: &MessageKey) -> Option<MessageMut<'_>> {
+        let &index = self.map.get(key)?;
+        let message = self.messages.get_mut(index)?.as_mut()?;
+        let (msg_key, content) = message.split_mut();
+        Some(MessageMut::new(msg_key, content))
+    }
+
+    /// Delete a message by its key, returning `true` if it was found and deleted.
+    pub fn delete_message(&mut self, key: &MessageKey) -> bool {
+        let Some(index) = self.map.remove(key) else {
+            return false;
+        };
+        self.messages[index] = None;
+        self.live_count -= 1;
+        self.maybe_compact();
+        true
+    }
+
+    /// Remove a message by its key and return it, or `None` if it is not in the catalog.
+    pub fn detach_message(&mut self, key: &MessageKey) -> Option<Message> {
+        let index = self.map.remove(key)?;
+        let message = self.messages[index].take()?;
+        self.live_count -= 1;
+        self.maybe_compact();
+        Some(message)
+    }
+
+    /// Compact away vacated message slots when enough tombstones have accumulated.
+    fn maybe_compact(&mut self) {
+        let len = self.messages.len();
+        let dead = len - self.live_count;
+        if dead >= COMPACTION_MIN_DEAD && dead >= len / COMPACTION_RATIO {
+            self.compact();
         }
     }
 
-    /// Find a message in the catalog by msgctxt, msgid and msgid_plural fields and get a mutable view.
-    /// All three fields have to fully match. Returns None if the message is not found.
-    pub fn find_message_mut(
-        &mut self,
-        msgctxt: Option<&str>,
-        msgid: &str,
-        msgid_plural: Option<&str>,
-    ) -> Option<MessageMutProxy<'_>> {
-        let key = MessageKey::gen(msgctxt, msgid, msgid_plural);
-        if let Some(&index) = self.map.get(&key) {
-            Some(MessageMutProxy::at(self, index))
-        } else {
-            None
+    fn compact(&mut self) {
+        let old_len = self.messages.len();
+        let mut remap = vec![0usize; old_len];
+        let mut write = 0usize;
+        for read in 0..old_len {
+            if let Some(message) = self.messages[read].take() {
+                remap[read] = write;
+                self.messages[write] = Some(message);
+                write += 1;
+            }
+        }
+        self.messages.truncate(write);
+        for index in self.map.values_mut() {
+            *index = remap[*index];
         }
     }
 
-    /// Delete a message from the catalog by msgctxt, msgid and msgid_plural fields. All three fields
-    /// have to fully match. Returns true if the message is found and deleted. Returns false
-    /// if the message does not exist in the catalog.
-    pub fn delete_message(
+    /// Change the key of a message while keeping the catalog index consistent.
+    ///
+    /// `old_key` identifies the message to rekey. The plurality of `new_key` must match the
+    /// message body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RekeyError::MessageNotFound`] if `old_key` is not present,
+    /// [`RekeyError::DuplicateKey`] if `new_key` is already used, or
+    /// [`RekeyError::PluralityMismatch`] if the new key's plurality does not match the message.
+    pub fn rekey_message(
         &mut self,
-        msgctxt: Option<&str>,
-        msgid: &str,
-        msgid_plural: Option<&str>,
-    ) -> bool {
-        if let Some(mut m) = self.find_message_mut(msgctxt, msgid, msgid_plural) {
-            m.delete();
-            true
-        } else {
-            false
+        old_key: &MessageKey,
+        new_key: MessageKey,
+    ) -> Result<(), RekeyError> {
+        let Some(&index) = self.map.get(old_key) else {
+            return Err(RekeyError::MessageNotFound);
+        };
+        let message = self
+            .messages
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .ok_or(RekeyError::MessageNotFound)?;
+
+        if message.is_plural() != new_key.is_plural() {
+            return Err(MessagePluralityMismatchError.into());
         }
+
+        if &new_key != old_key {
+            if self.map.contains_key(&new_key) {
+                return Err(RekeyError::DuplicateKey);
+            }
+            message.key = new_key.clone();
+            self.map.remove(old_key);
+            self.map.insert(new_key, index);
+        }
+        Ok(())
     }
 
-    /// Detach a message from the catalog by msgctxt, msgid and msgid_plural fields and get
-    /// the `Message` object as return value. If the message does not exist then returns None.
-    pub fn detach_message(
-        &mut self,
-        msgctxt: Option<&str>,
-        msgid: &str,
-        msgid_plural: Option<&str>,
-    ) -> Option<Message> {
-        self.find_message_mut(msgctxt, msgid, msgid_plural)
-            .map(|mut m| m.detach())
+    /// Keep only messages for which `predicate` returns `true`, updating the catalog index accordingly.
+    ///
+    /// If `predicate` panics, the catalog's structural state (messages, index, and live count)
+    /// remains unchanged, although any side effects performed by the predicate are not rolled back.
+    pub fn retain<F>(&mut self, mut predicate: F)
+    where
+        F: FnMut(&Message) -> bool,
+    {
+        self.retain_internal(|message| predicate(message));
     }
 
-    /// Append a new message to the end of the catalog.
-    /// If a message with the exact same `msgctxt`, `msgid` and `msgid_plural` fields already exists
-    /// in the catalog, then that message is replaced instead.
+    /// Keep only messages for which `predicate` returns `true`, allowing mutation of retained
+    /// message content and updating the catalog index accordingly.
+    ///
+    /// If `predicate` panics, the catalog's structural state (messages, index, and live count)
+    /// remains unchanged, although content changes made to messages visited before the panic are
+    /// not rolled back.
+    pub fn retain_mut<F>(&mut self, mut predicate: F)
+    where
+        F: FnMut(&mut MessageMut<'_>) -> bool,
+    {
+        self.retain_internal(|message| {
+            let (key, content) = message.split_mut();
+            let mut view = MessageMut::new(key, content);
+            predicate(&mut view)
+        });
+    }
+
+    fn retain_internal<F>(&mut self, mut predicate: F)
+    where
+        F: FnMut(&mut Message) -> bool,
+    {
+        let old_len = self.messages.len();
+        let mut keep = vec![false; old_len];
+
+        // Run the user predicate first without moving messages or touching the index. If the
+        // predicate panics, the catalog's structural invariants remain intact.
+        for read in 0..old_len {
+            if let Some(message) = self.messages[read].as_mut() {
+                keep[read] = predicate(message);
+            }
+        }
+
+        // No user callback runs beyond this point.
+        let mut remap = vec![usize::MAX; old_len];
+        let mut write = 0usize;
+
+        for read in 0..old_len {
+            if let Some(message) = self.messages[read].take() {
+                if keep[read] {
+                    remap[read] = write;
+                    self.messages[write] = Some(message);
+                    write += 1;
+                }
+            }
+        }
+        self.messages.truncate(write);
+        self.live_count = write;
+
+        self.map.retain(|_, index| {
+            let new = remap[*index];
+            if new == usize::MAX {
+                false
+            } else {
+                *index = new;
+                true
+            }
+        });
+    }
+
+    /// Append a message to the end of the catalog, or replace an existing message with the same
+    /// key in place.
     pub fn append_or_update(&mut self, m: Message) {
         let key = MessageKey::from(&m);
         if let Some(&index) = self.map.get(&key) {
@@ -130,6 +370,7 @@ impl Catalog {
             let index = self.messages.len();
             self.messages.push(Some(m));
             self.map.insert(key, index);
+            self.live_count += 1;
         }
     }
 }

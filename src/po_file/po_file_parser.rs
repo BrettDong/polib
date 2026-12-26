@@ -122,7 +122,7 @@ impl POMessage {
 
     pub fn is_translated(&self) -> bool {
         if self.is_plural() {
-            !(self.msgstr_plural.is_empty() || self.msgstr_plural[0].is_empty())
+            !self.msgstr_plural.is_empty() && self.msgstr_plural.iter().all(|form| !form.is_empty())
         } else {
             !self.msgstr.is_empty()
         }
@@ -218,7 +218,7 @@ impl POParserState {
                         .with_msgid(unescape(&po_message.msgid)?)
                         .with_msgid_plural(unescape(&po_message.msgid_plural)?)
                         .with_msgstr_plural(po_message.msgstr_plural)
-                        .done(),
+                        .build(),
                 );
             } else {
                 self.catalog.append_or_update(
@@ -230,7 +230,7 @@ impl POParserState {
                         .with_msgctxt(unescape(&po_message.msgctxt)?)
                         .with_msgid(unescape(&po_message.msgid)?)
                         .with_msgstr(unescape(&po_message.msgstr)?)
-                        .done(),
+                        .build(),
                 );
             }
         }
