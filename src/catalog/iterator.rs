@@ -63,10 +63,12 @@ impl ExactSizeIterator for Iter<'_> {
 
 impl FusedIterator for Iter<'_> {}
 
-/// A mutable view of a message in a catalog.
+/// A temporary mutable view of an attached message in a catalog.
 ///
-/// The key is read-only while content fields can be modified through the accessor methods.
-/// Use [`Catalog::rekey_message`] to change the key.
+/// A `MessageMut<'_>` borrows the message from the catalog and does not own it. The key is
+/// read-only while content fields can be modified through the accessor methods. It cannot delete,
+/// detach, or rekey the message; use [`Catalog::delete_message`], [`Catalog::detach_message`], or
+/// [`Catalog::rekey_message`].
 pub struct MessageMut<'a> {
     key: &'a MessageKey,
     content: &'a mut MessageContent,

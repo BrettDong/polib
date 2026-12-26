@@ -123,13 +123,13 @@ impl Message {
         (&self.key, &mut self.content)
     }
 
-    /// Change the key of this owned message, such as one detached from a catalog.
+    /// Change the key of a detached, owned message.
     ///
     /// Because this method consumes `self`, it cannot be used to bypass the catalog index for a
-    /// message still stored in a [`Catalog`](crate::catalog::Catalog). Use
-    /// [`Catalog::rekey_message`](crate::catalog::Catalog::rekey_message) for messages that remain
-    /// in a catalog, and [`Catalog::append_or_update`](crate::catalog::Catalog::append_or_update)
-    /// to insert a rekeyed detached message.
+    /// message still attached to a [`Catalog`](crate::catalog::Catalog). Use
+    /// [`Catalog::rekey_message`](crate::catalog::Catalog::rekey_message) for attached messages,
+    /// and [`Catalog::append_or_update`](crate::catalog::Catalog::append_or_update) to insert the
+    /// rekeyed detached message.
     ///
     /// Returns [`MessagePluralityMismatchError`] if the new key's plurality does not match the
     /// message body. The owned message is consumed even when an error is returned.

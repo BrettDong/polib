@@ -16,7 +16,9 @@
 //! // Mutate message content in place.
 //! let hello = MessageKey::singular("Hello");
 //! if let Some(mut message) = catalog.find_message_mut(&hello) {
-//!     *message.msgstr_mut().unwrap() = "Hi".to_string();
+//!     if let Some(msgstr) = message.msgstr_mut() {
+//!         *msgstr = "Hi".to_string();
+//!     }
 //! }
 //!
 //! // Detach a message, rekey it, and insert it again.
@@ -89,6 +91,11 @@ impl From<MessagePluralityMismatchError> for RekeyError {
 }
 
 /// A collection of [`Message`] entries.
+///
+/// A catalog owns the messages inserted into it. [`Catalog::append_or_update`] takes ownership of
+/// a detached [`Message`] (or replaces an existing message with the same key in place),
+/// [`Catalog::detach_message`] transfers ownership back to the caller, and
+/// [`Catalog::delete_message`] drops the message.
 ///
 /// Catalogs can be read from or written to `.po` files and written to `.mo` files. Equality
 /// compares logical contents in message insertion order, ignoring internal tombstones left by
@@ -174,16 +181,17 @@ impl Catalog {
         self.live_count == 0
     }
 
-    /// Iterate over immutable messages in insertion order.
+    /// Iterate over borrowed messages in insertion order. Ownership remains with the catalog.
     pub fn messages(&self) -> Iter<'_> {
         Iter::begin(self)
     }
 
     /// Iterate over messages in insertion order, allowing in-place mutation of message content.
     ///
-    /// Each item is a [`MessageMut`] view exposing the key read-only and the content mutably.
-    /// Structural changes such as deleting messages or changing message keys must be performed
-    /// through methods on `Catalog`, so the catalog's internal index stays consistent.
+    /// Each item is a temporary [`MessageMut`] view that borrows the message from the catalog,
+    /// exposing the key read-only and the content mutably. Structural changes such as deleting,
+    /// detaching, or rekeying messages must be performed through methods on `Catalog`, so the
+    /// catalog's internal index stays consistent.
     pub fn messages_mut(&mut self) -> IterMut<'_> {
         IterMut::begin(self)
     }
@@ -195,16 +203,17 @@ impl Catalog {
             .filter_map(|&index| self.messages.get(index)?.as_ref())
     }
 
-    /// Find a message by its key, or `None` if it is not in the catalog.
+    /// Find a message by its key and borrow it, or `None` if it is not in the catalog.
     pub fn find_message(&self, key: &MessageKey) -> Option<&Message> {
         let &index = self.map.get(key)?;
         self.messages.get(index)?.as_ref()
     }
 
-    /// Find a message by its key and get a mutable view, or `None` if it is not in the catalog.
+    /// Find a message by its key and get a temporary mutable view, or `None` if it is not in the
+    /// catalog.
     ///
-    /// The returned [`MessageMut`] exposes the key read-only and allows mutating message content.
-    /// Use [`Catalog::rekey_message`] to change the message key fields.
+    /// The returned [`MessageMut`] borrows the message, exposes the key read-only, and allows
+    /// mutating message content. Use [`Catalog::rekey_message`] to change the message key fields.
     pub fn find_message_mut(&mut self, key: &MessageKey) -> Option<MessageMut<'_>> {
         let &index = self.map.get(key)?;
         let message = self.messages.get_mut(index)?.as_mut()?;
@@ -212,7 +221,7 @@ impl Catalog {
         Some(MessageMut::new(msg_key, content))
     }
 
-    /// Delete a message by its key, returning `true` if it was found and deleted.
+    /// Delete a message by its key, dropping it and returning `true` if it was found.
     pub fn delete_message(&mut self, key: &MessageKey) -> bool {
         let Some(index) = self.map.remove(key) else {
             return false;
@@ -223,7 +232,11 @@ impl Catalog {
         true
     }
 
-    /// Remove a message by its key and return it, or `None` if it is not in the catalog.
+    /// Detach a message by its key and transfer ownership to the caller, or return `None` if it
+    /// is not in the catalog.
+    ///
+    /// The returned [`Message`] is detached and can be rekeyed with [`Message::rekey`] or
+    /// reinserted with [`Catalog::append_or_update`].
     pub fn detach_message(&mut self, key: &MessageKey) -> Option<Message> {
         let index = self.map.remove(key)?;
         let message = self.messages[index].take()?;
@@ -258,7 +271,7 @@ impl Catalog {
         }
     }
 
-    /// Change the key of a message while keeping the catalog index consistent.
+    /// Change the key of an attached message while keeping the catalog index consistent.
     ///
     /// `old_key` identifies the message to rekey. The plurality of `new_key` must match the
     /// message body.
@@ -367,8 +380,8 @@ impl Catalog {
         });
     }
 
-    /// Append a message to the end of the catalog, or replace an existing message with the same
-    /// key in place.
+    /// Transfer ownership of a detached message into the catalog, appending it or replacing an
+    /// existing message with the same key in place.
     pub fn append_or_update(&mut self, m: Message) {
         let key = MessageKey::from(&m);
         if let Some(&index) = self.map.get(&key) {

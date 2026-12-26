@@ -68,10 +68,17 @@ pub(crate) struct MessageContent {
 
 /// Represents a single message entry.
 ///
+/// A `Message` is an owned value. Builders create detached messages, and passing one to
+/// [`Catalog::append_or_update`](crate::catalog::Catalog::append_or_update) transfers ownership
+/// into a [`Catalog`](crate::catalog::Catalog). Use
+/// [`Catalog::detach_message`](crate::catalog::Catalog::detach_message) to transfer ownership back
+/// out; attached messages are otherwise accessed through borrowed references or a temporary
+/// [`MessageMut`](crate::catalog::MessageMut) view.
+///
 /// Key fields (`msgctxt`, `msgid` and `msgid_plural`) are represented by [`MessageKey`] and are
-/// set through the message builders before inserting a message into a
-/// [`Catalog`](crate::catalog::Catalog). After insertion, use
-/// [`Catalog::rekey_message`](crate::catalog::Catalog::rekey_message) to change them.
+/// set through builders before insertion. Once attached, use
+/// [`Catalog::rekey_message`](crate::catalog::Catalog::rekey_message) to change them; detached
+/// messages can use [`Message::rekey`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Message {
     /// Key fields identifying the message.
