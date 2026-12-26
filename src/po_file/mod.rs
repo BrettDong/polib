@@ -24,8 +24,9 @@ mod escape;
 mod po_file_parser;
 mod po_file_writer;
 
+pub use escape::UnescapeError;
 pub use po_file_parser::{
-    parse, parse_from_reader, parse_from_reader_with_option, parse_with_option,
+    parse, parse_from_reader, parse_from_reader_with_options, parse_with_options,
 };
-pub use po_file_parser::{POParseError, POParseOptions};
+pub use po_file_parser::{PoParseError, PoParseErrorKind, PoParseOptions};
 pub use po_file_writer::{write, write_sort_by, write_to_file, write_to_file_sort_by};

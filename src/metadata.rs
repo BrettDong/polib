@@ -1,10 +1,13 @@
-//! Defines `CatalogMetadata` struct.
+//! Catalog header metadata parsing and formatting.
 
 use std::collections::HashMap;
 
-use crate::plural::*;
+pub use crate::plural::{CatalogPluralRules, PluralRulesError};
 
-/// Metadata of a translation catalog.
+/// Header metadata of a translation catalog.
+///
+/// Each field corresponds to a header entry in a PO file. Missing entries default to empty
+/// strings, except `plural_rules`, which defaults to `nplurals=1; plural=0;`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CatalogMetadata {
     /// `Project-Id-Version`
@@ -29,35 +32,50 @@ pub struct CatalogMetadata {
     pub plural_rules: CatalogPluralRules,
 }
 
-/// Error in parsing metadata of a catalog
+/// Error in parsing metadata of a catalog.
+#[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MetadataParseError {
-    message: String,
+pub enum MetadataParseError {
+    /// The catalog plural rules are invalid.
+    PluralRules(PluralRulesError),
 }
 
 impl From<PluralRulesError> for MetadataParseError {
-    fn from(e: PluralRulesError) -> Self {
-        Self {
-            message: e.to_string(),
-        }
+    fn from(error: PluralRulesError) -> Self {
+        Self::PluralRules(error)
     }
 }
 
 impl std::fmt::Display for MetadataParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "invalid catalog metadata: {}", self.message)
+        match self {
+            Self::PluralRules(error) => write!(f, "invalid catalog metadata: {error}"),
+        }
     }
 }
 
-impl std::error::Error for MetadataParseError {}
+impl std::error::Error for MetadataParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::PluralRules(error) => Some(error),
+        }
+    }
+}
 
 impl CatalogMetadata {
-    /// Create a new empty catalog metadata.
+    /// Create metadata with empty fields and default plural rules.
     pub fn new() -> Self {
         CatalogMetadata::default()
     }
 
-    /// Parse catalog metadata from string form stored in PO file.
+    /// Parse metadata from the text of a PO header message.
+    ///
+    /// Unknown keys are ignored. A missing `Plural-Forms` entry defaults to
+    /// `nplurals=1; plural=0;`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MetadataParseError`] if `Plural-Forms` is invalid.
     pub fn parse(metadata: &str) -> Result<Self, MetadataParseError> {
         let mut key_values = HashMap::new();
         for line in metadata.split('\n') {
@@ -135,12 +153,12 @@ impl CatalogMetadata {
         buffer
     }
 
-    /// Export metadata for writing to a PO file.
+    /// Format metadata as PO header lines.
     pub fn export_for_po(&self) -> String {
         self.dump(true)
     }
 
-    /// Export metadata for writing to a MO file.
+    /// Format metadata as MO header lines, omitting `POT-Creation-Date`.
     pub fn export_for_mo(&self) -> String {
         self.dump(false)
     }

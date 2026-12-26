@@ -2,7 +2,7 @@ use polib::catalog::{Catalog, RekeyError};
 use polib::message::{Message, MessageKey};
 use polib::metadata::CatalogMetadata;
 use polib::mo_file;
-use polib::po_file;
+use polib::po_file::{self, PoParseErrorKind};
 use std::path::Path;
 
 fn key(msgctxt: Option<&str>, msgid: &str, msgid_plural: Option<&str>) -> MessageKey {
@@ -109,9 +109,15 @@ fn po_round_trip() {
 fn parse_malformed_input_returns_error() {
     let inputs = ["msgid x\n", "msgstr \"\n", "\"\n", "msgid \"unterminated\n"];
     for input in inputs {
-        let result = po_file::parse_from_reader(input.as_bytes());
-        assert!(result.is_err(), "expected an error for input: {input:?}");
+        let error = po_file::parse_from_reader(input.as_bytes()).unwrap_err();
+        assert!(
+            matches!(error.kind(), PoParseErrorKind::MalformedQuotedString),
+            "expected malformed quoted string error for input: {input:?}"
+        );
     }
+
+    let error = po_file::parse_from_reader(&b"msgid \"Hello\"\nmsgstr \"Hi\"\n\n"[..]).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::MissingMetadata));
 }
 
 #[test]
@@ -468,7 +474,53 @@ fn parse_invalid_utf8_returns_error() {
             .to_vec();
     input.push(0xff);
     input.extend_from_slice(b"\"\nmsgstr \"bad\"\n");
-    assert!(po_file::parse_from_reader(input.as_slice()).is_err());
+    let error = po_file::parse_from_reader(input.as_slice()).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::Utf8(_)));
+    assert!(std::error::Error::source(&error).is_some());
+    assert_eq!(error.line(), Some(5));
+    assert_eq!(error.column(), Some(8));
+}
+
+#[test]
+fn parse_invalid_escape_and_metadata_errors_preserve_sources() {
+    let input =
+        "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"bad\"\nmsgstr \"\\q\"\n";
+    let error = po_file::parse_from_reader(input.as_bytes()).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::InvalidEscape(_)));
+    assert!(std::error::Error::source(&error).is_some());
+    assert_eq!(error.line(), Some(6));
+    assert_eq!(error.column(), Some(8));
+
+    let input = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=0; plural=0;\\n\"\n";
+    let error = po_file::parse_from_reader(input.as_bytes()).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::Metadata(_)));
+    let source = std::error::Error::source(&error).expect("metadata source");
+    assert!(source.to_string().contains("nplurals equals to zero"));
+}
+
+#[test]
+fn parse_errors_include_location_context() {
+    let input = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"bad\nmsgstr \"x\"\n";
+    let error = po_file::parse_from_reader(input.as_bytes()).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PoParseErrorKind::MalformedQuotedString
+    ));
+    assert_eq!(error.line(), Some(5));
+    assert_eq!(error.column(), Some(7));
+    assert!(error.path().is_none());
+
+    let path = std::env::temp_dir().join(format!("polib-parse-error-{}.po", std::process::id()));
+    std::fs::write(&path, "msgid \"broken\nmsgstr \"\"\n").unwrap();
+    let error = po_file::parse(&path).unwrap_err();
+    assert_eq!(error.path(), Some(path.as_path()));
+    assert!(matches!(
+        error.kind(),
+        PoParseErrorKind::MalformedQuotedString
+    ));
+    assert_eq!(error.line(), Some(1));
+    assert_eq!(error.column(), Some(7));
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -676,14 +728,24 @@ fn iter_mut_tracks_len_and_supports_double_ended_iteration() {
 #[test]
 fn translated_only_skips_plural_with_empty_form() {
     let input = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"book\"\nmsgid_plural \"books\"\nmsgstr[0] \"book\"\nmsgstr[1] \"\"\n";
-    let options = po_file::POParseOptions {
+    let options = po_file::PoParseOptions {
         message_body_only: true,
         translated_only: true,
     };
-    let catalog = po_file::parse_from_reader_with_option(input.as_bytes(), &options).unwrap();
+    let catalog = po_file::parse_from_reader_with_options(input.as_bytes(), options).unwrap();
     assert_eq!(catalog.count(), 0);
 
     let catalog = po_file::parse_from_reader(input.as_bytes()).unwrap();
     assert_eq!(catalog.count(), 1);
     assert!(!catalog.messages().next().unwrap().is_translated());
+}
+
+#[test]
+fn plural_rule_errors_are_publicly_nameable() {
+    use polib::metadata::{CatalogPluralRules, MetadataParseError, PluralRulesError};
+
+    let error = CatalogPluralRules::parse("nplurals=x; plural=0;").unwrap_err();
+    assert!(matches!(&error, PluralRulesError::InvalidNplurals { .. }));
+    let metadata_error = MetadataParseError::from(error);
+    assert!(matches!(metadata_error, MetadataParseError::PluralRules(_)));
 }

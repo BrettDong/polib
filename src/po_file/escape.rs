@@ -1,13 +1,17 @@
-#[derive(Debug)]
-pub(crate) struct UnescapeError {
-    seq: String,
+/// Error returned when a PO escape sequence is invalid.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnescapeError {
+    seq: char,
 }
 
 impl UnescapeError {
     fn new(seq: char) -> Self {
-        Self {
-            seq: seq.to_string(),
-        }
+        Self { seq }
+    }
+
+    /// Return the invalid escape character, without the leading backslash.
+    pub fn sequence(&self) -> char {
+        self.seq
     }
 }
 
