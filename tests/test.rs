@@ -152,3 +152,13 @@ fn parse_line_longer_than_64_kib() {
     let messages: Vec<_> = catalog.messages().collect();
     assert_eq!(messages[0].msgid(), long_msgid);
 }
+
+#[test]
+fn parse_invalid_utf8_returns_error() {
+    let mut input =
+        b"msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \""
+            .to_vec();
+    input.push(0xff);
+    input.extend_from_slice(b"\"\nmsgstr \"bad\"\n");
+    assert!(po_file::parse_from_reader(input.as_slice()).is_err());
+}

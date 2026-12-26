@@ -5,7 +5,6 @@ use crate::catalog::Catalog;
 use crate::message::*;
 use crate::metadata::{CatalogMetadata, MetadataParseError};
 use crate::po_file::escape::UnescapeError;
-use bstr::ByteSlice;
 use std::io::Read;
 use std::path::Path;
 use std::str::{FromStr, Utf8Error};
@@ -17,8 +16,6 @@ pub struct POParseOptions {
     pub message_body_only: bool,
     /// If true, skip parsing untranslated messages.
     pub translated_only: bool,
-    /// If true, decode UTF-8 unsafely without checks.
-    pub unsafe_utf8_decode: bool,
 }
 
 impl POParseOptions {
@@ -312,13 +309,9 @@ pub fn parse_from_reader_with_option<R: Read>(
     let mut read = read;
     let mut input = Vec::new();
     read.read_to_end(&mut input)?;
+    let input = std::str::from_utf8(&input)?;
     let mut parser = POParserState::new(options);
-    for line in input.as_slice().lines() {
-        let line = if options.unsafe_utf8_decode {
-            unsafe { std::str::from_utf8_unchecked(line) }
-        } else {
-            std::str::from_utf8(line)?
-        };
+    for line in input.lines() {
         parser.consume_line(line)?;
     }
     parser.consume_line("")?;

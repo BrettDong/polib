@@ -14,7 +14,6 @@ pub fn compile_from_po(input_path: &Path, output_path: &Path) -> Result<(), Box<
     let parse_options = POParseOptions {
         message_body_only: true,
         translated_only: true,
-        unsafe_utf8_decode: false,
     };
     let catalog = po_file::parse_with_option(input_path, &parse_options)?;
     write(&catalog, output_path)?;
