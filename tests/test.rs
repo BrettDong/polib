@@ -534,9 +534,38 @@ fn write_mo_with_empty_plural_forms() {
 
     let path =
         std::env::temp_dir().join(format!("polib-mo-empty-plural-{}.mo", std::process::id()));
-    mo_file::write(&catalog, &path).unwrap();
+    mo_file::write_to_file(&catalog, &path).unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() > 0);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn mo_write_and_typed_compile_error() {
+    let catalog = po_file::parse_from_reader(&*feed_test_po()).unwrap();
+    let mut output = Vec::new();
+    mo_file::write(&catalog, &mut output).unwrap();
+    assert!(output.starts_with(&0x950412deu32.to_ne_bytes()));
+
+    let missing = Path::new("./tests/does-not-exist.po");
+    let error = mo_file::compile_from_po(missing, Path::new("./tests/out.mo")).unwrap_err();
+    match error {
+        mo_file::CompileError::Parse(error) => {
+            assert!(matches!(error.kind(), PoParseErrorKind::Io(_)));
+            assert_eq!(error.path(), Some(missing));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let output = std::env::temp_dir()
+        .join(format!("polib-no-such-dir-{}", std::process::id()))
+        .join("out.mo");
+    let error = mo_file::compile_from_po(Path::new("./tests/sample.po"), &output).unwrap_err();
+    match error {
+        mo_file::CompileError::Io {
+            path: Some(path), ..
+        } => assert_eq!(path, output),
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[test]

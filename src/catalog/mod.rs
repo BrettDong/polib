@@ -188,6 +188,13 @@ impl Catalog {
         IterMut::begin(self)
     }
 
+    /// Iterate messages in canonical key order.
+    pub(crate) fn messages_by_key(&self) -> impl Iterator<Item = &Message> + '_ {
+        self.map
+            .values()
+            .filter_map(|&index| self.messages.get(index)?.as_ref())
+    }
+
     /// Find a message by its key, or `None` if it is not in the catalog.
     pub fn find_message(&self, key: &MessageKey) -> Option<&Message> {
         let &index = self.map.get(key)?;
