@@ -1,4 +1,6 @@
 use polib::catalog::Catalog;
+use polib::message::Message;
+use polib::mo_file;
 use polib::po_file;
 use std::path::Path;
 
@@ -161,4 +163,20 @@ fn parse_invalid_utf8_returns_error() {
     input.push(0xff);
     input.extend_from_slice(b"\"\nmsgstr \"bad\"\n");
     assert!(po_file::parse_from_reader(input.as_slice()).is_err());
+}
+
+#[test]
+fn write_mo_with_empty_plural_forms() {
+    let mut catalog = po_file::parse_from_reader(&*feed_test_po()).unwrap();
+    let message = Message::build_plural()
+        .with_msgid("book".to_string())
+        .with_msgid_plural("books".to_string())
+        .done();
+    catalog.append_or_update(message);
+
+    let path =
+        std::env::temp_dir().join(format!("polib-mo-empty-plural-{}.mo", std::process::id()));
+    mo_file::write(&catalog, &path).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    let _ = std::fs::remove_file(&path);
 }

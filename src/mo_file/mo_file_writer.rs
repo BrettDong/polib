@@ -37,16 +37,11 @@ fn write_original_repr(
 }
 
 fn translated_repr_len(message: &dyn MessageView) -> usize {
-    if let true = message.is_singular() {
+    if message.is_singular() {
         message.msgstr().unwrap().len()
     } else {
-        message
-            .msgstr_plural()
-            .unwrap()
-            .iter()
-            .map(|x| x.len() + 1)
-            .sum::<usize>()
-            - 1
+        let forms = message.msgstr_plural().unwrap();
+        forms.iter().map(String::len).sum::<usize>() + forms.len().saturating_sub(1)
     }
 }
 
