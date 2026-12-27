@@ -72,8 +72,8 @@
 //!
 //! - Plural messages are translated only when they have at least one form and every form is
 //!   non-empty; this also applies to `translated_only` PO parsing.
-//! - Malformed quoted strings now return a [`PoParseError`](po_file::PoParseError) instead of
-//!   panicking.
+//! - Malformed quoted strings, orphaned content, and unrecognized non-empty lines now return a
+//!   [`PoParseError`](po_file::PoParseError) instead of panicking or being ignored.
 //! - [`Message`](message::Message) no longer implements `Default`; use
 //!   [`Message::build_singular`](message::Message::build_singular) or
 //!   [`Message::build_plural`](message::Message::build_plural) instead.

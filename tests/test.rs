@@ -499,6 +499,47 @@ fn parse_invalid_escape_and_metadata_errors_preserve_sources() {
 }
 
 #[test]
+fn parse_orphaned_content_and_unrecognized_lines_return_error() {
+    let error = po_file::parse_from_reader(&b"\"orphan\"\n"[..]).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::OrphanedContent));
+    assert_eq!(error.line(), Some(1));
+    assert_eq!(error.column(), Some(1));
+
+    let input =
+        "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nnonsense\n";
+    let error = po_file::parse_from_reader(input.as_bytes()).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::UnrecognizedLine));
+    assert_eq!(error.line(), Some(5));
+    assert_eq!(error.column(), Some(1));
+
+    let input = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid\"x\"\nmsgstr \"x\"\n";
+    let error = po_file::parse_from_reader(input.as_bytes()).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::UnrecognizedLine));
+    assert_eq!(error.line(), Some(5));
+}
+
+#[test]
+fn parse_lone_comment_marker_is_safe() {
+    let input = "#\nmsgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n";
+    let catalog = po_file::parse_from_reader(input.as_bytes()).unwrap();
+    assert_eq!(catalog.count(), 0);
+    assert_eq!(catalog.metadata.content_type, "text/plain; charset=UTF-8");
+
+    let error = po_file::parse_from_reader(&b"#\n"[..]).unwrap_err();
+    assert!(matches!(error.kind(), PoParseErrorKind::MissingMetadata));
+}
+
+#[test]
+fn po_round_trip_empty_preheader_line() {
+    let mut catalog = po_file::parse_from_reader(&*feed_test_po()).unwrap();
+    catalog.preheader.push(String::new());
+    let mut output = Vec::new();
+    po_file::write(&catalog, &mut output).unwrap();
+    let reparsed = po_file::parse_from_reader(output.as_slice()).unwrap();
+    assert_eq!(reparsed.count(), catalog.count());
+}
+
+#[test]
 fn parse_errors_include_location_context() {
     let input = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"bad\nmsgstr \"x\"\n";
     let error = po_file::parse_from_reader(input.as_bytes()).unwrap_err();
