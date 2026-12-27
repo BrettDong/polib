@@ -50,6 +50,10 @@ pub enum PoParseErrorKind {
     MalformedQuotedString,
     /// The input did not start with a catalog metadata header.
     MissingMetadata,
+    /// A continuation line appeared without a preceding message field.
+    OrphanedContent,
+    /// A non-empty line did not match any recognized PO syntax.
+    UnrecognizedLine,
 }
 
 impl PoParseError {
@@ -146,6 +150,8 @@ impl std::fmt::Display for PoParseError {
             PoParseErrorKind::MissingMetadata => {
                 write!(f, "metadata does not exist or is ill-formed")
             }
+            PoParseErrorKind::OrphanedContent => write!(f, "orphaned content"),
+            PoParseErrorKind::UnrecognizedLine => write!(f, "unrecognized line"),
         }
     }
 }
@@ -157,7 +163,10 @@ impl std::error::Error for PoParseError {
             PoParseErrorKind::Utf8(error) => Some(error),
             PoParseErrorKind::Metadata(error) => Some(error),
             PoParseErrorKind::InvalidEscape(error) => Some(error),
-            PoParseErrorKind::MalformedQuotedString | PoParseErrorKind::MissingMetadata => None,
+            PoParseErrorKind::MalformedQuotedString
+            | PoParseErrorKind::MissingMetadata
+            | PoParseErrorKind::OrphanedContent
+            | PoParseErrorKind::UnrecognizedLine => None,
         }
     }
 }
@@ -261,37 +270,40 @@ impl PoParserState {
         unescape(data).map_err(|error| self.error_at_field(PoParseError::from(error), field))
     }
 
-    fn get_field(&mut self) -> &mut String {
+    fn get_field(&mut self) -> Option<&mut String> {
         let message = &mut self.current_message;
         match self.current_field {
-            PoMessageField::TranslatorComments => &mut message.translator_comments,
-            PoMessageField::ExtractedComments => &mut message.extracted_comments,
-            PoMessageField::Source => &mut message.source,
-            PoMessageField::Flags => &mut message.flags,
-            PoMessageField::Context => &mut message.msgctxt,
-            PoMessageField::ID => &mut message.msgid,
-            PoMessageField::IDPlural => &mut message.msgid_plural,
-            PoMessageField::Translated => &mut message.msgstr,
+            PoMessageField::None => None,
+            PoMessageField::TranslatorComments => Some(&mut message.translator_comments),
+            PoMessageField::ExtractedComments => Some(&mut message.extracted_comments),
+            PoMessageField::Source => Some(&mut message.source),
+            PoMessageField::Flags => Some(&mut message.flags),
+            PoMessageField::Context => Some(&mut message.msgctxt),
+            PoMessageField::ID => Some(&mut message.msgid),
+            PoMessageField::IDPlural => Some(&mut message.msgid_plural),
+            PoMessageField::Translated => Some(&mut message.msgstr),
             PoMessageField::TranslatedPlural(idx) => {
                 while message.msgstr_plural.len() <= idx {
                     message.msgstr_plural.push(String::new());
                 }
-                &mut message.msgstr_plural[idx]
+                Some(&mut message.msgstr_plural[idx])
             }
-            _ => panic!(),
         }
     }
 
-    fn fill_field(&mut self, data: &str) {
-        self.get_field().push_str(data)
+    fn fill_field(&mut self, data: &str) -> Result<(), PoParseErrorKind> {
+        let field = self.get_field().ok_or(PoParseErrorKind::OrphanedContent)?;
+        field.push_str(data);
+        Ok(())
     }
 
-    fn fill_field_with_newline(&mut self, data: &str) {
-        let field = self.get_field();
+    fn fill_field_with_newline(&mut self, data: &str) -> Result<(), PoParseErrorKind> {
+        let field = self.get_field().ok_or(PoParseErrorKind::OrphanedContent)?;
         if !field.is_empty() && !field.ends_with('\n') {
             field.push('\n');
         }
-        field.push_str(data)
+        field.push_str(data);
+        Ok(())
     }
 
     fn strip_quotes(s: &str) -> Result<&str, PoParseErrorKind> {
@@ -402,7 +414,11 @@ impl PoParserState {
                         if line.starts_with(*prefix) {
                             self.current_field = *field;
                             self.record_location(*field, prefix.len() + 1);
-                            self.fill_field_with_newline(&line[prefix.len()..]);
+                            self.fill_field_with_newline(&line[prefix.len()..])
+                                .map_err(|kind| {
+                                    PoParseError::from(kind)
+                                        .with_location(self.line, Some(prefix.len() + 1))
+                                })?;
                             self.dirty = true;
                             break;
                         }
@@ -410,27 +426,45 @@ impl PoParserState {
                 } else {
                     // Empty translator comment that should be kept to respect
                     // the original file structure.
-                    self.fill_field_with_newline("");
+                    self.current_field = PoMessageField::TranslatorComments;
+                    self.record_location(PoMessageField::TranslatorComments, 1);
+                    self.fill_field_with_newline("").map_err(|kind| {
+                        PoParseError::from(kind).with_location(self.line, Some(1))
+                    })?;
+                    self.dirty = true;
                 }
             }
         } else if line.starts_with('m') {
+            let mut matched = false;
             for (prefix, field) in &CONTENT_FIELDS {
                 if line.starts_with(*prefix) {
+                    matched = true;
                     self.current_field = *field;
                     let trimmed = &line[prefix.len()..];
                     let value = Self::strip_quotes(trimmed).map_err(|kind| {
                         PoParseError::from(kind).with_location(self.line, Some(prefix.len() + 1))
                     })?;
                     self.record_location(*field, prefix.len() + 1);
-                    self.fill_field(value);
+                    self.fill_field(value).map_err(|kind| {
+                        PoParseError::from(kind).with_location(self.line, Some(prefix.len() + 1))
+                    })?;
                     self.dirty = true;
+                    break;
                 }
+            }
+            if !matched {
+                return Err(PoParseError::from(PoParseErrorKind::UnrecognizedLine)
+                    .with_location(self.line, Some(1)));
             }
         } else if line.starts_with('"') {
             let value = Self::strip_quotes(line)
                 .map_err(|kind| PoParseError::from(kind).with_location(self.line, Some(1)))?;
-            self.fill_field(value);
+            self.fill_field(value)
+                .map_err(|kind| PoParseError::from(kind).with_location(self.line, Some(1)))?;
             self.dirty = true;
+        } else {
+            return Err(PoParseError::from(PoParseErrorKind::UnrecognizedLine)
+                .with_location(self.line, Some(1)));
         }
 
         Ok(())
