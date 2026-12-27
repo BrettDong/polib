@@ -13,15 +13,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let catalog = po_file::parse(Path::new(&path))?;
     for message in catalog.messages() {
-        if message.is_translated() {
-            println!(
-                "{} => {}",
-                message.msgid(),
-                match message.is_plural() {
-                    true => message.msgstr_plural()?.join(", "),
-                    false => message.msgstr()?.to_string(),
-                }
-            );
+        if !message.is_translated() {
+            continue;
+        }
+        if let Some(msgstr) = message.msgstr() {
+            println!("{} => {}", message.msgid(), msgstr);
+        } else if let Some(forms) = message.msgstr_plural() {
+            println!("{} => {}", message.msgid(), forms.join(", "));
         }
     }
     Ok(())
